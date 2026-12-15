@@ -1,0 +1,966 @@
+! ======================================================================
+! PIPE288 POST-PROCESSING - ASME B31.4-2022
+! Revision 2.1
+!
+! ANSYS Mechanical APDL R2021
+!
+! PURPOSE
+!   Extract PIPE288 section forces/moments, pressure resultants and
+!   PIPE section geometry, then calculate:
+!     - Axial membrane stress from PIPE288 FX
+!     - Bending stress from MY and MZ
+!     - Hoop stress from internal and external pressure (D/t branched)
+!     - Restrained / unrestrained longitudinal stress (para. 402.6)
+!     - Tresca conservative alternative equivalent stress (diagnostic)
+!     - B31.4 para. 402.7 equivalent combined stress (von Mises form)
+!     - Von Mises equivalent stress (diagnostic / alternative method)
+!     - Stress utilization ratios against selected Table 403.3.1-1 limits
+!
+! IMPORTANT ENGINEERING ASSUMPTIONS
+!   1. Consistent units are mandatory. Example: N, m, Pa OR N, mm, MPa.
+!   2. SMYS must be defined by the user before running this macro.
+!   3. FX is treated as the applicable axial force Fa, excluding any
+!      separately-added closed-end pressure thrust. If pressure end-face
+!      loads are included in FX, avoid double-counting pressure in the
+!      unrestrained longitudinal-stress equation.
+!   4. For restrained pipe, FX/A is taken as the structural/thermal axial
+!      stress. If thermal expansion is modelled in ANSYS, its restraint
+!      reaction should be present in FX. Do NOT add a separate SE again.
+!   5. For unrestrained pipe, the internal-pressure longitudinal term
+!      Pi*D/(4t) is added separately as required by para. 402.6.2.
+!   6. PINT and PEXT from PIPE288 are treated as positive pressure
+!      magnitudes. Effective hoop stress = (PINT - PEXT)*D/(2t).
+!      Verify the signs and values in your own R2021 result file.
+!   7. PIPE288 pressure outputs are at integration points, not true
+!      end-node pressure values. For KEYOPT(3)=0, solution quantities
+!      may be centroidal and identical at I and J.
+!   8. Two Seq quantities are reported for restrained pipe:
+!        SEQ_T  - Tresca (max shear x 2), conservative alternative.
+!        SEQ_VM - von Mises form, ASME B31.4-2022 para. 402.7 formula.
+!      For unrestrained pipe, para. 402.7 equivalent combined stress
+!      is N/A and both are reported as 0.
+!   9. This is a post-processing aid, not a complete code compliance
+!      assessment. Check load combinations, pressure design, external
+!      pressure/collapse, fatigue, thermal range and project requirements.
+!
+! VERSION HISTORY
+!   1.2.1 - User supplied original macro.
+!   1.4   - Corrected fiber-wise Seq and VM evaluation; removed undefined
+!           SLGOV_red; corrected pressure hoop formulation; corrected
+!           unrestrained longitudinal pressure term; corrected torsion
+!           modulus; added hoop utilization; removed invalid DETAB usage;
+!           outputs per-element results to the APDL output file.
+!   1.5   - Restored D/t < 30 hoop-stress branch (para. 402.3.2(c)).
+!           MIN_DT now actually tracked inside the element loop so the
+!           thick-wall warning fires correctly.
+!           Added SEQ_VM (B31.4 para. 402.7 von Mises form) alongside
+!           the existing Tresca SEQ_T; Tresca now clearly labelled as a
+!           conservative alternative, not as para. 402.7 itself.
+!           Replaced *VWRITE-inside-*DO with a single *VWRITE over the
+!           full RESULT array for reliable element-by-element output.
+!   2.1   - Element stresses are stored as some diagrams with white
+!           background.
+!
+! PREPARED BY 
+!          Mahdi Bazaz, Email Adderess: Bazaz.Dev@Gmail.Com, December 2026
+!
+! PIPE288 SMISC sequence numbers (ANSYS Table 288.2):
+!   FX  I=1   J=14
+!   MY  I=2   J=15
+!   MZ  I=3   J=16
+!   TQ  I=4   J=17
+!   INT PRESS I=61 J=65
+!   EXT PRESS I=62 J=66
+!
+! ======================================================================
+
+FINISH
+/POST1
+
+! ----------------------------------------------------------------------
+! 1. SELECT RESULT SET
+! ----------------------------------------------------------------------
+! Change SET,LAST if a specific load step/substep is required.
+SET,LAST
+
+! ----------------------------------------------------------------------
+! 2. USER INPUTS
+! ----------------------------------------------------------------------
+
+! Required: define SMYS before running, in the model stress units.
+! Example N-m-Pa:  SMYS = 450E6
+! Example N-mm-MPa: SMYS = 450
+
+! Validate that SMYS exists as a numeric scalar before any arithmetic.
+*GET,_SMYTYPE,PARM,SMYS,TYPE
+*IF,_SMYTYPE,NE,1,THEN
+  /COM, ERROR: SMYS MUST BE DEFINED AS A NUMERIC SCALAR BEFORE RUNNING.
+  /COM,        Example:  SMYS = 450E6   (N-m-Pa)
+  /COM,                 SMYS = 450      (N-mm-MPa)
+  ALLSEL,ALL
+  *EXIT
+*ENDIF
+
+*IF,SMYS,LE,0,THEN
+  /COM, ERROR: SMYS MUST BE POSITIVE. CHECK UNITS.
+  ALLSEL,ALL
+  *EXIT
+*ENDIF
+
+! Steel Poisson ratio
+NU_PIP = 0.30
+
+! PIPE288 element type number
+PIPE_TYPE = 1
+
+! Pipeline restraint classification:
+! 1 = Restrained
+! 0 = Unrestrained
+USE_RESTRAINED = 1
+
+! Include pressure stresses:
+! 1 = Yes
+! 0 = No
+USE_PRESSURE = 1
+
+! Include torsional shear stress from PIPE288 TQ:
+! 1 = Yes (recommended when torsion is present)
+! 0 = No
+USE_TORSION = 1
+
+! External pressure output convention:
+! 0 = PEXT is a positive pressure magnitude; subtract it from PINT.
+! 1 = PEXT is already signed negative; add it to PINT.
+EXT_PRESS_IS_SIGNED = 0
+
+! For unrestrained pipe, the B31.4 pressure longitudinal term is
+! Pi*D/(4t). This term is added separately to FX/A.
+! Set to 1 ONLY if pressure end thrust is already included in FX/A.
+! In that case the separate pressure term is suppressed.
+FX_INCLUDES_CLOSED_END_PRESSURE = 0
+
+! Component stress intensification factor for unrestrained bending.
+! For straight pipe, i = 1.0.
+I_SIF = 1.0
+
+! Weld joint factor E from B31.4 Table 403.2.1-1.
+! For API 5L pipe this is normally 1.0; confirm pipe specification.
+E_WELD = 1.0
+
+! Hoop-stress allowable factor from Table 403.3.1-1:
+! SH allowable = 0.72 * E * SMYS
+HOOP_FACTOR = 0.72
+
+! Longitudinal stress allowable factor from Table 403.3.1-1:
+! Restrained   = 0.90 * SMYS
+! Unrestrained = 0.75 * SMYS (additive longitudinal stress)
+*IF,USE_RESTRAINED,EQ,1,THEN
+  AXIAL_FACTOR = 0.90
+*ELSE
+  AXIAL_FACTOR = 0.75
+*ENDIF
+
+AXIAL_LIMIT = AXIAL_FACTOR*SMYS
+HOOP_LIMIT  = HOOP_FACTOR*E_WELD*SMYS
+SEQ_LIMIT   = 0.90*SMYS
+
+! Mathematical constant
+PI = 3.14159265358979
+
+! ----------------------------------------------------------------------
+! 3. SELECT PIPE288 ELEMENTS
+! ----------------------------------------------------------------------
+
+ALLSEL,ALL
+ESEL,S,TYPE,,PIPE_TYPE
+*GET,NELEM,ELEM,0,COUNT
+
+/COM, ================================================================
+/COM, PIPE288 ASME B31.4-2022 POST-PROCESSING - REVISION 2.1
+/COM, Selected PIPE288 element count = %NELEM%
+/COM, ================================================================
+
+*IF,NELEM,LE,0,THEN
+  /COM, ERROR: NO PIPE288 ELEMENTS SELECTED. CHECK PIPE_TYPE.
+  ALLSEL,ALL
+  *EXIT
+*ENDIF
+
+! ----------------------------------------------------------------------
+! 4. CREATE ETABLES
+! ----------------------------------------------------------------------
+
+ETABLE,ERAS
+
+ETABLE,FXI,SMISC,1
+ETABLE,MYI,SMISC,2
+ETABLE,MZI,SMISC,3
+ETABLE,TQI,SMISC,4
+
+ETABLE,FXJ,SMISC,14
+ETABLE,MYJ,SMISC,15
+ETABLE,MZJ,SMISC,16
+ETABLE,TQJ,SMISC,17
+
+ETABLE,PINTI,SMISC,61
+ETABLE,PEXTI,SMISC,62
+ETABLE,PINTJ,SMISC,65
+ETABLE,PEXTJ,SMISC,66
+
+! ----------------------------------------------------------------------
+! 5. GET SELECTED ELEMENT NUMBERS
+! ----------------------------------------------------------------------
+
+*DIM,ELEMLIST,ARRAY,NELEM
+*VGET,ELEMLIST(1),ELEM,,ELIST
+
+! ----------------------------------------------------------------------
+! 6. RESULT ARRAY DEFINITION
+! ----------------------------------------------------------------------
+! RESULT(row,column)
+!
+!  1 Element number
+!  2 Section ID
+!  3 OD
+!  4 WT
+!  5 ID
+!  6 Metal area
+!  7 Second moment of area I
+!  8 Elastic section modulus Z
+!  9 FX-I
+! 10 MY-I
+! 11 MZ-I
+! 12 TQ-I
+! 13 PINT-I
+! 14 PEXT-I
+! 15 FX-J
+! 16 MY-J
+! 17 MZ-J
+! 18 TQ-J
+! 19 PINT-J
+! 20 PEXT-J
+! 21 Axial membrane stress I = FX/A
+! 22 Bending stress I
+! 23 Longitudinal stress I, + bending fiber
+! 24 Longitudinal stress I, - bending fiber
+! 25 Governing absolute longitudinal stress I
+! 26 Axial membrane stress J = FX/A
+! 27 Bending stress J
+! 28 Longitudinal stress J, + bending fiber
+! 29 Longitudinal stress J, - bending fiber
+! 30 Governing absolute longitudinal stress J
+! 31 Hoop stress I
+! 32 Hoop stress J
+! 33 Torsional shear stress I
+! 34 Torsional shear stress J
+! 35 Maximum Von Mises stress I (both fibers checked)
+! 36 Maximum Von Mises stress J (both fibers checked)
+! 37 VM/SMYS I
+! 38 VM/SMYS J
+! 39 |SL|/longitudinal allowable I
+! 40 |SL|/longitudinal allowable J
+! 41 Governing VM/SMYS for element
+! 42 Governing longitudinal utilization for element
+! 43 Governing VM end (1=I, 2=J)
+! 44 Governing longitudinal end (1=I, 2=J)
+! 45 Maximum Tresca SEQ_T I (both fibers checked, conservative)
+! 46 Maximum Tresca SEQ_T J (both fibers checked, conservative)
+! 47 SEQ_T/0.90SMYS I
+! 48 SEQ_T/0.90SMYS J
+! 49 Governing SEQ_T utilization for element
+! 50 Governing SEQ_T end (1=I, 2=J)
+! 51 Hoop utilization I
+! 52 Hoop utilization J
+! 53 Governing hoop utilization for element
+! 54 Governing hoop end (1=I, 2=J)
+! 55 Tresca SEQ_T at I, + bending fiber
+! 56 Tresca SEQ_T at I, - bending fiber
+! 57 Tresca SEQ_T at J, + bending fiber
+! 58 Tresca SEQ_T at J, - bending fiber
+! 59 VM at I, + bending fiber
+! 60 VM at I, - bending fiber
+! 61 VM at J, + bending fiber
+! 62 VM at J, - bending fiber
+! 63 D/t
+! 64 Hoop formula flag (0 = thin wall OD/(2t), 1 = mean wall (OD-t)/(2t))
+! 65 B31.4 para. 402.7 SEQ_VM I (von Mises form, both fibers checked)
+! 66 B31.4 para. 402.7 SEQ_VM J
+! 67 SEQ_VM/0.90SMYS I
+! 68 SEQ_VM/0.90SMYS J
+! 69 Governing SEQ_VM utilization for element
+! 70 Governing SEQ_VM end (1=I, 2=J)
+! ----------------------------------------------------------------------
+
+*DIM,RESULT,ARRAY,NELEM,70
+
+! Initialize governing values
+MAX_VM_RATIO = -1
+MAX_AX_RATIO = -1
+MAX_EQ_RATIO = -1
+MAX_EQ_RATIO_VM = -1
+MAX_HOOP_RATIO = -1
+
+MAX_VM_ELEM = 0
+MAX_AX_ELEM = 0
+MAX_EQ_ELEM = 0
+MAX_EQ_ELEM_VM = 0
+MAX_HOOP_ELEM = 0
+
+MAX_VM_END = 0
+MAX_AX_END = 0
+MAX_EQ_END = 0
+MAX_EQ_END_VM = 0
+MAX_HOOP_END = 0
+
+MIN_DT = 1.0E30
+
+! ----------------------------------------------------------------------
+! 7. ELEMENT LOOP
+! ----------------------------------------------------------------------
+
+*DO,II,1,NELEM
+
+  EID = ELEMLIST(II)
+  RESULT(II,1) = EID
+
+  ! Section ID assigned to this element
+  *GET,SECID,ELEM,EID,ATTR,SECN
+  RESULT(II,2) = SECID
+
+  ! PIPE section data:
+  ! SECDATA, OD, WT, Nc, Ss, Nt, Mint, Mins, Tins
+  *GET,OD,PIPE,SECID,DATA,1
+  *GET,WT,PIPE,SECID,DATA,2
+
+  RESULT(II,3) = OD
+  RESULT(II,4) = WT
+
+  ID = OD-2*WT
+  RESULT(II,5) = ID
+
+  *IF,OD,LE,0,THEN
+    /COM, ERROR: INVALID OD FOR ELEMENT %EID%.
+    *CYCLE
+  *ENDIF
+
+  *IF,WT,LE,0,THEN
+    /COM, ERROR: INVALID WT FOR ELEMENT %EID%.
+    *CYCLE
+  *ENDIF
+
+  *IF,ID,LE,0,THEN
+    /COM, ERROR: ID <= 0 FOR ELEMENT %EID%.
+    *CYCLE
+  *ENDIF
+
+  ! Section properties for a circular annulus
+  AREA = PI/4*(OD**2-ID**2)
+  INERTIA = PI/64*(OD**4-ID**4)
+  ZMOD = INERTIA/(OD/2)
+
+  RESULT(II,6) = AREA
+  RESULT(II,7) = INERTIA
+  RESULT(II,8) = ZMOD
+
+  ! D/t for this element - also used to update MIN_DT for the
+  ! thick-wall warning at the end of the macro.
+  DT_ELEM = OD/WT
+  RESULT(II,63) = DT_ELEM
+
+  *IF,DT_ELEM,LT,MIN_DT,THEN
+    MIN_DT = DT_ELEM
+  *ENDIF
+
+  ! ------------------------------------------------------------
+  ! Retrieve I-end section resultants and pressures
+  ! ------------------------------------------------------------
+
+  *GET,FX_I,ETAB,1,ELEM,EID
+  *GET,MY_I,ETAB,2,ELEM,EID
+  *GET,MZ_I,ETAB,3,ELEM,EID
+  *GET,TQ_I,ETAB,4,ELEM,EID
+
+  *GET,PINT_I,ETAB,9,ELEM,EID
+  *GET,PEXT_I,ETAB,10,ELEM,EID
+
+  RESULT(II,9)  = FX_I
+  RESULT(II,10) = MY_I
+  RESULT(II,11) = MZ_I
+  RESULT(II,12) = TQ_I
+  RESULT(II,13) = PINT_I
+  RESULT(II,14) = PEXT_I
+
+  ! ------------------------------------------------------------
+  ! Retrieve J-end section resultants and pressures
+  ! ------------------------------------------------------------
+
+  *GET,FX_J,ETAB,5,ELEM,EID
+  *GET,MY_J,ETAB,6,ELEM,EID
+  *GET,MZ_J,ETAB,7,ELEM,EID
+  *GET,TQ_J,ETAB,8,ELEM,EID
+
+  *GET,PINT_J,ETAB,11,ELEM,EID
+  *GET,PEXT_J,ETAB,12,ELEM,EID
+
+  RESULT(II,15) = FX_J
+  RESULT(II,16) = MY_J
+  RESULT(II,17) = MZ_J
+  RESULT(II,18) = TQ_J
+  RESULT(II,19) = PINT_J
+  RESULT(II,20) = PEXT_J
+
+  ! ------------------------------------------------------------
+  ! Hoop stress - ASME B31.4-2022 para. 402.3.2(c)
+  !
+  ! For t < D/6 (D/t > 6):
+  !   D/t >= 30 :  SH = (Pi - Pe) * D / (2 t)         (uses OD)
+  !   D/t <  30 :  SH = (Pi - Pe) * (D - t) / (2 t)    (uses mean dia)
+  !
+  ! For very thick wall (D/t < 20) the barlow approximation may not
+  ! apply; a warning is printed at the end of the macro if MIN_DT < 20.
+  ! ------------------------------------------------------------
+
+  *IF,USE_PRESSURE,EQ,1,THEN
+
+    *IF,EXT_PRESS_IS_SIGNED,EQ,0,THEN
+      PEFF_I = PINT_I-PEXT_I
+      PEFF_J = PINT_J-PEXT_J
+    *ELSE
+      PEFF_I = PINT_I+PEXT_I
+      PEFF_J = PINT_J+PEXT_J
+    *ENDIF
+
+    *IF,DT_ELEM,GE,30,THEN
+      SH_I = PEFF_I*OD/(2*WT)
+      SH_J = PEFF_J*OD/(2*WT)
+      HOOP_FLAG = 0
+    *ELSE
+      SH_I = PEFF_I*(OD-WT)/(2*WT)
+      SH_J = PEFF_J*(OD-WT)/(2*WT)
+      HOOP_FLAG = 1
+    *ENDIF
+
+  *ELSE
+
+    SH_I = 0
+    SH_J = 0
+    HOOP_FLAG = 0
+
+  *ENDIF
+
+  RESULT(II,31) = SH_I
+  RESULT(II,32) = SH_J
+  RESULT(II,64) = HOOP_FLAG
+
+  ! ------------------------------------------------------------
+  ! Torsional shear stress
+  ! B31.4 para. 402.7: St = Mt/(2Z) for circular pipe.
+  ! ------------------------------------------------------------
+
+  *IF,USE_TORSION,EQ,1,THEN
+    TAU_I = TQ_I/(2*ZMOD)
+    TAU_J = TQ_J/(2*ZMOD)
+  *ELSE
+    TAU_I = 0
+    TAU_J = 0
+  *ENDIF
+
+  RESULT(II,33) = TAU_I
+  RESULT(II,34) = TAU_J
+
+  ! ------------------------------------------------------------
+  ! Axial membrane stress
+  ! ------------------------------------------------------------
+
+  SXMEM_I = FX_I/AREA
+  SXMEM_J = FX_J/AREA
+
+  RESULT(II,21) = SXMEM_I
+  RESULT(II,26) = SXMEM_J
+
+  ! ------------------------------------------------------------
+  ! Resultant bending stress
+  ! ------------------------------------------------------------
+
+  MB_I = SQRT(MY_I**2+MZ_I**2)
+  MB_J = SQRT(MY_J**2+MZ_J**2)
+
+  SBEND_I = MB_I/ZMOD
+  SBEND_J = MB_J/ZMOD
+
+  RESULT(II,22) = SBEND_I
+  RESULT(II,27) = SBEND_J
+
+  ! ------------------------------------------------------------
+  ! Longitudinal stress - ASME B31.4-2022 para. 402.6
+  !
+  ! Restrained:
+  !   SL = Fa/A + M/Z + nu*SH + SE
+  !   Here FX/A is used for Fa/A and the ANSYS thermal restraint
+  !   force, if thermal expansion is included in the solved model.
+  !   Do not add a second SE if it is already represented in FX.
+  !
+  ! Unrestrained:
+  !   SL = Pi*D/(4t) + Fa/A +/- i*M/Z
+  !   Pressure longitudinal term is internal pressure only.
+  ! ------------------------------------------------------------
+
+  *IF,USE_RESTRAINED,EQ,1,THEN
+
+    SLPLUS_I  = SXMEM_I+SBEND_I+NU_PIP*SH_I
+    SLMINUS_I = SXMEM_I-SBEND_I+NU_PIP*SH_I
+
+    SLPLUS_J  = SXMEM_J+SBEND_J+NU_PIP*SH_J
+    SLMINUS_J = SXMEM_J-SBEND_J+NU_PIP*SH_J
+
+  *ELSE
+
+    *IF,USE_PRESSURE,EQ,1,THEN
+      *IF,FX_INCLUDES_CLOSED_END_PRESSURE,EQ,0,THEN
+        SLPRESS_I = PINT_I*OD/(4*WT)
+        SLPRESS_J = PINT_J*OD/(4*WT)
+      *ELSE
+        SLPRESS_I = 0
+        SLPRESS_J = 0
+      *ENDIF
+    *ELSE
+      SLPRESS_I = 0
+      SLPRESS_J = 0
+    *ENDIF
+
+    SLPLUS_I  = SXMEM_I+SLPRESS_I+I_SIF*SBEND_I
+    SLMINUS_I = SXMEM_I+SLPRESS_I-I_SIF*SBEND_I
+
+    SLPLUS_J  = SXMEM_J+SLPRESS_J+I_SIF*SBEND_J
+    SLMINUS_J = SXMEM_J+SLPRESS_J-I_SIF*SBEND_J
+
+  *ENDIF
+
+  RESULT(II,23) = SLPLUS_I
+  RESULT(II,24) = SLMINUS_I
+  RESULT(II,28) = SLPLUS_J
+  RESULT(II,29) = SLMINUS_J
+
+  ! Governing absolute longitudinal stress at each end
+  *IF,ABS(SLPLUS_I),GE,ABS(SLMINUS_I),THEN
+    SLGOV_I = SLPLUS_I
+  *ELSE
+    SLGOV_I = SLMINUS_I
+  *ENDIF
+
+  *IF,ABS(SLPLUS_J),GE,ABS(SLMINUS_J),THEN
+    SLGOV_J = SLPLUS_J
+  *ELSE
+    SLGOV_J = SLMINUS_J
+  *ENDIF
+
+  RESULT(II,25) = SLGOV_I
+  RESULT(II,30) = SLGOV_J
+
+  ! ------------------------------------------------------------
+  ! Tresca conservative alternative equivalent stress
+  !
+  ! SEQ_T = 2*sqrt(((SL-SH)/2)^2 + St^2)   (max shear x 2)
+  !
+  ! This is NOT the ASME B31.4 para. 402.7 formula; it is a
+  ! conservative upper bound (Tresca >= von Mises). Kept as a
+  ! diagnostic. The code-compliant Seq is computed below as SEQ_VM.
+  !
+  ! Each bending extreme fiber is evaluated independently.
+  ! ------------------------------------------------------------
+
+  *IF,USE_RESTRAINED,EQ,1,THEN
+
+    SEQ_T_I_PLUS  = 2*SQRT((0.5*(SLPLUS_I -SH_I))**2+TAU_I**2)
+    SEQ_T_I_MINUS = 2*SQRT((0.5*(SLMINUS_I-SH_I))**2+TAU_I**2)
+
+    SEQ_T_J_PLUS  = 2*SQRT((0.5*(SLPLUS_J -SH_J))**2+TAU_J**2)
+    SEQ_T_J_MINUS = 2*SQRT((0.5*(SLMINUS_J-SH_J))**2+TAU_J**2)
+
+    *IF,SEQ_T_I_PLUS,GE,SEQ_T_I_MINUS,THEN
+      SEQ_T_I = SEQ_T_I_PLUS
+    *ELSE
+      SEQ_T_I = SEQ_T_I_MINUS
+    *ENDIF
+
+    *IF,SEQ_T_J_PLUS,GE,SEQ_T_J_MINUS,THEN
+      SEQ_T_J = SEQ_T_J_PLUS
+    *ELSE
+      SEQ_T_J = SEQ_T_J_MINUS
+    *ENDIF
+
+  *ELSE
+
+    SEQ_T_I_PLUS  = 0
+    SEQ_T_I_MINUS = 0
+    SEQ_T_J_PLUS  = 0
+    SEQ_T_J_MINUS = 0
+    SEQ_T_I = 0
+    SEQ_T_J = 0
+
+  *ENDIF
+
+  RESULT(II,45) = SEQ_T_I
+  RESULT(II,46) = SEQ_T_J
+  RESULT(II,55) = SEQ_T_I_PLUS
+  RESULT(II,56) = SEQ_T_I_MINUS
+  RESULT(II,57) = SEQ_T_J_PLUS
+  RESULT(II,58) = SEQ_T_J_MINUS
+
+  SEQ_T_RATIO_I = SEQ_T_I/SEQ_LIMIT
+  SEQ_T_RATIO_J = SEQ_T_J/SEQ_LIMIT
+
+  RESULT(II,47) = SEQ_T_RATIO_I
+  RESULT(II,48) = SEQ_T_RATIO_J
+
+  ! ------------------------------------------------------------
+  ! ASME B31.4-2022 para. 402.7 equivalent combined stress
+  !
+  ! SEQ_VM = sqrt(SH^2 + SL^2 - SH*SL + 3*St^2)   (von Mises form)
+  !
+  ! This is the formula explicitly given in para. 402.7. Evaluated
+  ! per bending extreme fiber, then the governing value is taken.
+  !
+  ! Note: SEQ_VM is mathematically identical to the diagnostic VM
+  ! computed in the next section (same expression); it is reported
+  ! separately because the allowable basis (0.90*SMYS) differs from
+  ! the VM/SMYS diagnostic ratio.
+  ! ------------------------------------------------------------
+
+  *IF,USE_RESTRAINED,EQ,1,THEN
+
+    SEQ_VM_I_PLUS_2  = SLPLUS_I**2 + SH_I**2 - SLPLUS_I*SH_I + 3*TAU_I**2
+    SEQ_VM_I_MINUS_2 = SLMINUS_I**2 + SH_I**2 - SLMINUS_I*SH_I + 3*TAU_I**2
+
+    SEQ_VM_J_PLUS_2  = SLPLUS_J**2 + SH_J**2 - SLPLUS_J*SH_J + 3*TAU_J**2
+    SEQ_VM_J_MINUS_2 = SLMINUS_J**2 + SH_J**2 - SLMINUS_J*SH_J + 3*TAU_J**2
+
+    SEQ_VM_I_PLUS  = SQRT(SEQ_VM_I_PLUS_2)
+    SEQ_VM_I_MINUS = SQRT(SEQ_VM_I_MINUS_2)
+
+    SEQ_VM_J_PLUS  = SQRT(SEQ_VM_J_PLUS_2)
+    SEQ_VM_J_MINUS = SQRT(SEQ_VM_J_MINUS_2)
+
+    *IF,SEQ_VM_I_PLUS,GE,SEQ_VM_I_MINUS,THEN
+      SEQ_VM_I = SEQ_VM_I_PLUS
+    *ELSE
+      SEQ_VM_I = SEQ_VM_I_MINUS
+    *ENDIF
+
+    *IF,SEQ_VM_J_PLUS,GE,SEQ_VM_J_MINUS,THEN
+      SEQ_VM_J = SEQ_VM_J_PLUS
+    *ELSE
+      SEQ_VM_J = SEQ_VM_J_MINUS
+    *ENDIF
+
+  *ELSE
+
+    SEQ_VM_I = 0
+    SEQ_VM_J = 0
+
+  *ENDIF
+
+  RESULT(II,65) = SEQ_VM_I
+  RESULT(II,66) = SEQ_VM_J
+
+  SEQ_VM_RATIO_I = SEQ_VM_I/SEQ_LIMIT
+  SEQ_VM_RATIO_J = SEQ_VM_J/SEQ_LIMIT
+
+  RESULT(II,67) = SEQ_VM_RATIO_I
+  RESULT(II,68) = SEQ_VM_RATIO_J
+
+  ! ------------------------------------------------------------
+  ! Von Mises diagnostic / distortion-energy alternative
+  ! Evaluate both bending fibers independently:
+  ! VM = sqrt(SL^2 + SH^2 - SL*SH + 3*St^2)
+  ! ------------------------------------------------------------
+
+  VM_I_PLUS_2  = SLPLUS_I **2+SH_I**2-SLPLUS_I *SH_I +3*TAU_I**2
+  VM_I_MINUS_2 = SLMINUS_I**2+SH_I**2-SLMINUS_I*SH_I+3*TAU_I**2
+
+  VM_J_PLUS_2  = SLPLUS_J **2+SH_J**2-SLPLUS_J *SH_J +3*TAU_J**2
+  VM_J_MINUS_2 = SLMINUS_J**2+SH_J**2-SLMINUS_J*SH_J+3*TAU_J**2
+  
+  VM_I_PLUS  = SQRT(VM_I_PLUS_2)
+  VM_I_MINUS = SQRT(VM_I_MINUS_2)
+
+  VM_J_PLUS  = SQRT(VM_J_PLUS_2)
+  VM_J_MINUS = SQRT(VM_J_MINUS_2)
+
+  *IF,VM_I_PLUS,GE,VM_I_MINUS,THEN
+    VM_I = VM_I_PLUS
+  *ELSE
+    VM_I = VM_I_MINUS
+  *ENDIF
+
+  *IF,VM_J_PLUS,GE,VM_J_MINUS,THEN
+    VM_J = VM_J_PLUS
+  *ELSE
+    VM_J = VM_J_MINUS
+  *ENDIF
+
+  RESULT(II,35) = VM_I
+  RESULT(II,36) = VM_J
+  RESULT(II,59) = VM_I_PLUS
+  RESULT(II,60) = VM_I_MINUS
+  RESULT(II,61) = VM_J_PLUS
+  RESULT(II,62) = VM_J_MINUS
+
+  VM_RATIO_I = VM_I/SMYS
+  VM_RATIO_J = VM_J/SMYS
+
+  RESULT(II,37) = VM_RATIO_I
+  RESULT(II,38) = VM_RATIO_J
+
+  ! ------------------------------------------------------------
+  ! Longitudinal stress utilization
+  ! ------------------------------------------------------------
+
+  AX_RATIO_I = ABS(SLGOV_I)/AXIAL_LIMIT
+  AX_RATIO_J = ABS(SLGOV_J)/AXIAL_LIMIT
+
+  RESULT(II,39) = AX_RATIO_I
+  RESULT(II,40) = AX_RATIO_J
+
+  ! ------------------------------------------------------------
+  ! Hoop stress utilization
+  ! Table 403.3.1-1: 0.72*E*SMYS
+  ! ------------------------------------------------------------
+
+  HOOP_RATIO_I = ABS(SH_I)/HOOP_LIMIT
+  HOOP_RATIO_J = ABS(SH_J)/HOOP_LIMIT
+
+  RESULT(II,51) = HOOP_RATIO_I
+  RESULT(II,52) = HOOP_RATIO_J
+
+  ! ------------------------------------------------------------
+  ! Element-governing values and end identification
+  ! ------------------------------------------------------------
+
+  *IF,VM_RATIO_I,GE,VM_RATIO_J,THEN
+    VM_RATIO_GOV = VM_RATIO_I
+    VM_END_GOV = 1
+  *ELSE
+    VM_RATIO_GOV = VM_RATIO_J
+    VM_END_GOV = 2
+  *ENDIF
+
+  *IF,AX_RATIO_I,GE,AX_RATIO_J,THEN
+    AX_RATIO_GOV = AX_RATIO_I
+    AX_END_GOV = 1
+  *ELSE
+    AX_RATIO_GOV = AX_RATIO_J
+    AX_END_GOV = 2
+  *ENDIF
+
+  *IF,SEQ_T_RATIO_I,GE,SEQ_T_RATIO_J,THEN
+    EQ_RATIO_GOV = SEQ_T_RATIO_I
+    EQ_END_GOV = 1
+  *ELSE
+    EQ_RATIO_GOV = SEQ_T_RATIO_J
+    EQ_END_GOV = 2
+  *ENDIF
+
+  *IF,SEQ_VM_RATIO_I,GE,SEQ_VM_RATIO_J,THEN
+    EQ_RATIO_VM_GOV = SEQ_VM_RATIO_I
+    EQ_END_VM_GOV = 1
+  *ELSE
+    EQ_RATIO_VM_GOV = SEQ_VM_RATIO_J
+    EQ_END_VM_GOV = 2
+  *ENDIF
+
+  *IF,HOOP_RATIO_I,GE,HOOP_RATIO_J,THEN
+    HOOP_RATIO_GOV = HOOP_RATIO_I
+    HOOP_END_GOV = 1
+  *ELSE
+    HOOP_RATIO_GOV = HOOP_RATIO_J
+    HOOP_END_GOV = 2
+  *ENDIF
+
+  RESULT(II,41) = VM_RATIO_GOV
+  RESULT(II,42) = AX_RATIO_GOV
+  RESULT(II,43) = VM_END_GOV
+  RESULT(II,44) = AX_END_GOV
+  RESULT(II,49) = EQ_RATIO_GOV
+  RESULT(II,50) = EQ_END_GOV
+  RESULT(II,69) = EQ_RATIO_VM_GOV
+  RESULT(II,70) = EQ_END_VM_GOV
+  RESULT(II,53) = HOOP_RATIO_GOV
+  RESULT(II,54) = HOOP_END_GOV
+
+  ! ------------------------------------------------------------
+  ! Update global governing values
+  ! ------------------------------------------------------------
+
+  *IF,VM_RATIO_GOV,GT,MAX_VM_RATIO,THEN
+    MAX_VM_RATIO = VM_RATIO_GOV
+    MAX_VM_ELEM = EID
+    MAX_VM_END = VM_END_GOV
+  *ENDIF
+
+  *IF,AX_RATIO_GOV,GT,MAX_AX_RATIO,THEN
+    MAX_AX_RATIO = AX_RATIO_GOV
+    MAX_AX_ELEM = EID
+    MAX_AX_END = AX_END_GOV
+  *ENDIF
+
+  *IF,EQ_RATIO_GOV,GT,MAX_EQ_RATIO,THEN
+    MAX_EQ_RATIO = EQ_RATIO_GOV
+    MAX_EQ_ELEM = EID
+    MAX_EQ_END = EQ_END_GOV
+  *ENDIF
+
+  *IF,EQ_RATIO_VM_GOV,GT,MAX_EQ_RATIO_VM,THEN
+    MAX_EQ_RATIO_VM = EQ_RATIO_VM_GOV
+    MAX_EQ_ELEM_VM = EID
+    MAX_EQ_END_VM = EQ_END_VM_GOV
+  *ENDIF
+
+  *IF,HOOP_RATIO_GOV,GT,MAX_HOOP_RATIO,THEN
+    MAX_HOOP_RATIO = HOOP_RATIO_GOV
+    MAX_HOOP_ELEM = EID
+    MAX_HOOP_END = HOOP_END_GOV
+  *ENDIF
+
+*ENDDO
+
+! ----------------------------------------------------------------------
+! 8. PRINT SUMMARY
+! ----------------------------------------------------------------------
+
+/COM,
+/COM, ================================================================
+/COM, ASME B31.4-2022 / PIPE288 - REVISION 1.5
+/COM, ================================================================
+/COM, SMYS                         = %SMYS%
+/COM, Restrained option            = %USE_RESTRAINED%
+/COM, Hoop allowable               = %HOOP_LIMIT%
+/COM, Longitudinal allowable       = %AXIAL_LIMIT%
+/COM, Seq allowable (0.90*SMYS)    = %SEQ_LIMIT%
+/COM,
+/COM, Maximum VM/SMYS              = %MAX_VM_RATIO%
+/COM, Governing VM element         = %MAX_VM_ELEM%
+/COM, Governing VM end (1=I,2=J)   = %MAX_VM_END%
+/COM,
+/COM, Maximum |SL|/allowable       = %MAX_AX_RATIO%
+/COM, Governing SL element         = %MAX_AX_ELEM%
+/COM, Governing SL end (1=I,2=J)   = %MAX_AX_END%
+/COM,
+/COM, Maximum SEQ_VM/(0.90*SMYS)   = %MAX_EQ_RATIO_VM%
+/COM,   (B31.4 para. 402.7 von Mises form)
+/COM, Governing SEQ_VM element     = %MAX_EQ_ELEM_VM%
+/COM, Governing SEQ_VM end (1=I,2J)= %MAX_EQ_END_VM%
+/COM,
+/COM, Maximum SEQ_T/(0.90*SMYS)    = %MAX_EQ_RATIO%
+/COM,   (Tresca conservative alternative, diagnostic only)
+/COM, Governing SEQ_T element      = %MAX_EQ_ELEM%
+/COM, Governing SEQ_T end (1=I,2=J)= %MAX_EQ_END%
+/COM,
+/COM, Maximum |SH|/allowable       = %MAX_HOOP_RATIO%
+/COM, Governing hoop element       = %MAX_HOOP_ELEM%
+/COM, Governing hoop end (1=I,2=J) = %MAX_HOOP_END%
+/COM, Minimum D/t over selection   = %MIN_DT%
+/COM, ================================================================
+
+!! ----------------------------------------------------------------------
+!! 9. PER-ELEMENT OUTPUT
+!! ----------------------------------------------------------------------
+!! Single *VWRITE over the full RESULT array - one record per element.
+!! Format line MUST be the very next non-blank line after *VWRITE.
+!
+!*VWRITE,RESULT(1,1),RESULT(1,2),RESULT(1,3),RESULT(1,4),RESULT(1,23),RESULT(1,24),
+!        RESULT(1,31),RESULT(1,65),RESULT(1,45),RESULT(1,35),RESULT(1,39),
+!        RESULT(1,67),RESULT(1,47),RESULT(1,51),RESULT(1,63)
+!(' ELEM',I8,' SEC',I6,' OD',E13.5,' WT',E13.5,' SL+_I',E13.5,' SL-_I',E13.5,
+! ' SH_I',E13.5,' SEQ_VM_I',E13.5,' SEQ_T_I',E13.5,' VM_I',E13.5,
+! ' SLutil_I',E13.5,' SEQ_VMutil_I',E13.5,' SEQ_Tutil_I',E13.5,
+! ' HOOPutil_I',E13.5,' D/t',E13.5)
+!
+! ----------------------------------------------------------------------
+! 10. NOTES / WARNINGS
+! ----------------------------------------------------------------------
+
+*IF,USE_PRESSURE,EQ,1,THEN
+  *IF,MIN_DT,LT,20,THEN
+    /COM, WARNING: AT LEAST ONE SELECTED PIPE HAS D/t < 20.
+    /COM, MINIMUM SELECTED D/t = %MIN_DT%
+    /COM, ASME B31.4-2022 PARA. 402.3 WARNS THE BARLOW HOOP FORMULA MAY NOT APPLY.
+  *ENDIF
+  *IF,MIN_DT,LT,30,THEN
+    /COM, NOTE: AT LEAST ONE SELECTED PIPE HAS D/t < 30.
+    /COM, MINIMUM SELECTED D/t = %MIN_DT%
+    /COM, MEAN-DIAMETER HOOP FORMULA (D-t)/(2t) WAS USED FOR THESE ELEMENTS.
+  *ENDIF
+*ENDIF
+
+*IF,USE_RESTRAINED,EQ,0,THEN
+  /COM, NOTE: SEQ_VM AND SEQ_T ARE NOT APPLICABLE TO UNRESTRAINED PIPE
+  /COM,       PER PARA. 402.7 AND ARE REPORTED AS 0.0.
+*ENDIF
+!
+!
+!=======================================================================
+! Setting white background for diagrams
+!=======================================================================
+!
+! Set up graphics for a white background and thick lines
+! White background (index 0) and black lines/text (index 15)
+/RGB, INDEX, 100, 100, 100, 0
+/RGB, INDEX, 0, 0, 0, 15
+! Set line thickness (value 2 is typically thick; 1 is thin)
+/GRAPHICS, POWER
+/DEVICE, VECTOR, 2
+/REPLOT 
+!
+!=======================================================================
+! Creating pipeline stress result as some tables
+!=======================================================================
+!
+/COM, some element tables are adding...
+!
+!=======================================================================
+! Save stress ratio (Axial stress asme B31.4) as a table
+!=======================================================================
+Etable, B314RaAx, s, EQV
+*DO, ii, 1, NELEM
+DETAB, ii, B314RaAx,   RESULT(II,42)
+*ENDDO
+/COM, B314RaAx elemnt table are added for AX_RATIO_GOV.
+!
+!=======================================================================
+! Save "Seq" of section  402.7 of asme B31.4 (2019)) as a table
+!=======================================================================
+Etable, B314RaSe, s, EQV
+*DO, ii, 1, NELEM
+DETAB, ii, B314RaSe,   RESULT(II,49)
+*ENDDO
+!  RESULT(II,49) = EQ_RATIO_GOV
+/COM, B314RaSe elemnt table are added for EQ_RATIO_GOV.
+!
+!=======================================================================
+! Save "Hoop Stress" of asme B31.4 (2022)) as a table
+!=======================================================================
+Etable, B314RaHo, s, EQV
+*DO, ii, 1, NELEM
+DETAB, ii, B314RaHo,   RESULT(II,53)
+*ENDDO
+!  RESULT(II,53) = HOOP_RATIO_GOV
+/COM, B314RaHo elemnt table are added for HOOP_RATIO_GOV.
+!  
+!=======================================================================
+! Save "Von mises" as a table
+!=======================================================================
+Etable, B314RaVm, s, EQV
+*DO, ii, 1, NELEM
+DETAB, ii, B314RaVm,   RESULT(II,41)
+*ENDDO
+/COM, B314RaVm elemnt table are added for VM_RATIO_GOV.
+!
+/COM, element tables are added.
+!
+/COM, REVISION 2.1 PROCESSING COMPLETE.
+/COM, DEVELOPER: Mahdi Bazaz, Bazaz.Dev@Gmail.Com, December 2026
+! ======================================================================
+! END OF MACRO
+! ======================================================================
+
