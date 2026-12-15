@@ -18,7 +18,9 @@ ANSYS-PIP288-STRESS/
 │   ├── ANSYS ASMEB31.8 Stress v2.3.gif
 │   └── ANSYS ASMEB31.8 Stress v2.3.pptx
 └── DNVSTF101 (2021)/
-    └── DNVSTF101_ANSYS _v1.1.mac
+    ├── DNVSTF101_ANSYS _v1.1.mac
+    ├── DNVSTF101_ANSYS _v1.1.gif
+    └── DNVSTF101_ANSYS _v1.1.pptx
 ```
 
 ## Contents
@@ -38,6 +40,8 @@ ANSYS-PIP288-STRESS/
 
 ### DNVSTF101 (2021)
 - `DNVSTF101_ANSYS _v1.1.mac` — post-processing of PIP288 element in ANSYS Mechanical 2021 R2
+- `DNVSTF101_ANSYS _v1.1.gif` — how to use the script (animated GIF)
+- `DNVSTF101_ANSYS _v1.1.pptx` — how to use the script (PowerPoint)
 
 ## Contact
 
