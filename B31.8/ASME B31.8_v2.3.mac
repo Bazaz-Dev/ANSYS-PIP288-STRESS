@@ -1,0 +1,975 @@
+
+! =====================================================================
+! ASME B31.8-2022 PIPE STRESS CHECK
+! PIPE288 ELEMENT
+!
+! VERSION       : 2.3
+! ANSYS VERSION : Mechanical APDL R2021
+!
+! ---------------------------------------------------------------------
+! CHECKS
+! ---------------------------------------------------------------------
+! 1. Von Mises stress (informational)
+! 2. Hoop stress
+! 3. Longitudinal stress
+! 4. Combined biaxial stress (restrained pipe only)
+!
+! ---------------------------------------------------------------------
+! IMPORTANT ASSUMPTIONS
+! ---------------------------------------------------------------------
+! 1. SI UNITS: N, m, Pa, N.m, degC
+! 2. PIPE288 element type number is entered by the user.
+! 3. KEYOPT(3) = 0 is required.
+! 4. Straight pipe sections only for combined biaxial check.
+! 5. Pressure end-cap thrust must not be double-counted in FX.
+! 6. External pressure collapse is NOT checked by this macro.
+! 7. FX, MY, MZ and TQ are element local section resultants.
+!
+! =====================================================================
+
+FINISH
+/POST1
+SET,LAST
+
+! =====================================================================
+! 1. USER INPUT PARAMETERS
+! =====================================================================
+
+! ---------------------------------------------------------------------
+! Material properties
+! ---------------------------------------------------------------------
+
+SMYS = 415E6
+
+! Elastic modulus at installation / ambient temperature
+E_MOD = 207E9
+
+! Thermal expansion coefficient (1/degC)
+ALPHA = 12E-6
+
+! ---------------------------------------------------------------------
+! B31.8 pressure design factors
+! ---------------------------------------------------------------------
+
+F_DES = 0.72
+E_JOINT = 1.0
+T_DERATE = 1.0
+
+! ---------------------------------------------------------------------
+! Restraint condition
+!
+! 0 = Unrestrained
+! 1 = Restrained
+! ---------------------------------------------------------------------
+
+RESTRAINED = 1
+
+! ---------------------------------------------------------------------
+! Optional torsion in von Mises calculation
+!
+! 0 = Ignore torsion
+! 1 = Include torsion
+! ---------------------------------------------------------------------
+
+USE_TORSION = 1
+
+! ---------------------------------------------------------------------
+! Thermal stress option
+!
+! 0 = Ignore thermal stress
+! 1 = Include thermal stress
+!
+! Thermal stress is included only for restrained pipe.
+! ---------------------------------------------------------------------
+
+USE_THERMAL = 1
+
+! Installation temperature (degC)
+T_INSTALL = 21
+
+! Operating temperature (degC)
+T_OPER = 85
+
+! ---------------------------------------------------------------------
+! Combined biaxial stress factor
+!
+! 0.90 = Long-duration loads
+! 1.00 = Occasional nonperiodic short-duration loads
+! ---------------------------------------------------------------------
+
+K_COMB = 0.90
+
+! ---------------------------------------------------------------------
+! Combined stress calculation method
+!
+! 1 = Maximum principal difference method
+! 2 = Equivalent biaxial stress method
+! ---------------------------------------------------------------------
+
+COMB_METHOD = 2
+
+! ---------------------------------------------------------------------
+! PIPE288 element type number
+! ---------------------------------------------------------------------
+
+PIPE_TYPE = 1
+
+! =====================================================================
+! 2. INPUT VALIDATION
+! =====================================================================
+
+*IF,SMYS,LE,0,THEN
+    /COM, ERROR: SMYS MUST BE POSITIVE
+    *RETURN
+*ENDIF
+
+*IF,E_MOD,LE,0,THEN
+    /COM, ERROR: ELASTIC MODULUS MUST BE POSITIVE
+    *RETURN
+*ENDIF
+
+*IF,ALPHA,LT,0,THEN
+    /COM, ERROR: ALPHA CANNOT BE NEGATIVE
+    *RETURN
+*ENDIF
+
+*IF,F_DES,LE,0,THEN
+    /COM, ERROR: F_DES MUST BE POSITIVE
+    *RETURN
+*ENDIF
+
+*IF,E_JOINT,LE,0,THEN
+    /COM, ERROR: E_JOINT MUST BE POSITIVE
+    *RETURN
+*ENDIF
+
+*IF,T_DERATE,LE,0,THEN
+    /COM, ERROR: T_DERATE MUST BE POSITIVE
+    *RETURN
+*ENDIF
+
+*IF,RESTRAINED,NE,0,THEN
+    *IF,RESTRAINED,NE,1,THEN
+        /COM, ERROR: RESTRAINED MUST BE 0 OR 1
+        *RETURN
+    *ENDIF
+*ENDIF
+
+*IF,USE_TORSION,NE,0,THEN
+    *IF,USE_TORSION,NE,1,THEN
+        /COM, ERROR: USE_TORSION MUST BE 0 OR 1
+        *RETURN
+    *ENDIF
+*ENDIF
+
+*IF,USE_THERMAL,NE,0,THEN
+    *IF,USE_THERMAL,NE,1,THEN
+        /COM, ERROR: USE_THERMAL MUST BE 0 OR 1
+        *RETURN
+    *ENDIF
+*ENDIF
+
+*IF,K_COMB,LT,0.90,THEN
+    /COM, ERROR: K_COMB MUST BE 0.90 OR GREATER
+    *RETURN
+*ENDIF
+
+*IF,K_COMB,GT,1.0,THEN
+    /COM, ERROR: K_COMB CANNOT EXCEED 1.0
+    *RETURN
+*ENDIF
+
+*IF,COMB_METHOD,NE,1,THEN
+    *IF,COMB_METHOD,NE,2,THEN
+        /COM, ERROR: COMB_METHOD MUST BE 1 OR 2
+        *RETURN
+    *ENDIF
+*ENDIF
+
+! =====================================================================
+! 3. SELECT PIPE288 ELEMENTS
+! =====================================================================
+
+ALLSEL,ALL
+
+ESEL,S,TYPE,,PIPE_TYPE
+
+ALLSEL,BELOW,ELEM   
+
+/REPLOT 
+
+*GET,NUM_ELEMS,ELEM,0,COUNT
+
+*IF,NUM_ELEMS,LE,0,THEN
+    /COM, ERROR: NO PIPE ELEMENTS FOUND
+    ALLSEL,ALL
+    *RETURN
+*ENDIF
+
+! Store element numbers
+
+*DIM,ELEM_LIST,ARRAY,NUM_ELEMS
+
+*VGET,ELEM_LIST(1),ELEM,,ELIST
+
+! =====================================================================
+! 4. INITIALIZE RESULT ARRAYS
+! =====================================================================
+
+*DIM,VM_RATIO,ARRAY,NUM_ELEMS
+*DIM,HOOP_RATIO,ARRAY,NUM_ELEMS
+*DIM,AXIAL_RATIO,ARRAY,NUM_ELEMS
+*DIM,COMB_RATIO,ARRAY,NUM_ELEMS
+
+*DIM,VM_STRESS,ARRAY,NUM_ELEMS
+*DIM,HOOP_STRESS,ARRAY,NUM_ELEMS
+*DIM,AXIAL_STRESS,ARRAY,NUM_ELEMS
+*DIM,COMB_STRESS,ARRAY,NUM_ELEMS
+
+*DIM,AXIAL_COMP,ARRAY,NUM_ELEMS
+
+! =====================================================================
+! 5. ALLOWABLE STRESSES
+! =====================================================================
+
+PI_VAL = ACOS(-1.0)
+
+! Hoop stress allowable
+
+HOOP_ALLOW = F_DES*E_JOINT*T_DERATE*SMYS
+
+! Longitudinal allowable
+
+*IF,RESTRAINED,EQ,1,THEN
+
+    AXIAL_ALLOW = 0.90*T_DERATE*SMYS
+
+    COMB_ALLOW = K_COMB*T_DERATE*SMYS
+
+*ELSE
+
+    AXIAL_ALLOW = 0.75*T_DERATE*SMYS
+
+    COMB_ALLOW = 0
+
+*ENDIF
+
+! =====================================================================
+! 6. INITIALIZE GLOBAL MAXIMUM RESULTS
+! =====================================================================
+
+MAX_VM = -1
+MAX_HOOP = -1
+MAX_AXIAL = -1
+MAX_COMB = -1
+
+MAX_VM_ELEM = 0
+MAX_HOOP_ELEM = 0
+MAX_AXIAL_ELEM = 0
+MAX_COMB_ELEM = 0
+
+MAX_AX_COMP = 0
+MAX_AX_COMP_ELEM = 0
+
+! =====================================================================
+! 7. MAIN ELEMENT LOOP
+! =====================================================================
+
+*DO,II,1,NUM_ELEMS
+
+    E_NUM = ELEM_LIST(II)
+
+    ! ---------------------------------------------------------------
+    ! 7.1 GET PIPE SECTION PROPERTIES
+    ! ---------------------------------------------------------------
+
+    *GET,SEC_ID,ELEM,E_NUM,ATTR,SECN
+
+    *IF,SEC_ID,LE,0,THEN
+        /COM, ERROR: INVALID SECTION ID
+        /COM, CHECK PIPE SECTION ASSIGNMENT
+        *RETURN
+    *ENDIF
+
+    *GET,OD_VAL,PIPE,SEC_ID,DATA,1
+    *GET,WT_VAL,PIPE,SEC_ID,DATA,2
+
+    ID_VAL = OD_VAL-2*WT_VAL
+
+    *IF,OD_VAL,LE,0,THEN
+        /COM, ERROR: INVALID PIPE OD
+        *RETURN
+    *ENDIF
+
+    *IF,WT_VAL,LE,0,THEN
+        /COM, ERROR: INVALID PIPE WT
+        *RETURN
+    *ENDIF
+
+    *IF,ID_VAL,LE,0,THEN
+        /COM, ERROR: INVALID PIPE ID
+        *RETURN
+    *ENDIF
+
+    ! Cross-sectional area
+
+    AREA_VAL = PI_VAL/4*(OD_VAL**2-ID_VAL**2)
+
+    ! Second moment of area
+
+    I_VAL = PI_VAL/64*(OD_VAL**4-ID_VAL**4)
+
+    ! Section modulus
+
+    Z_VAL = I_VAL/(OD_VAL/2)
+
+    ! Polar moment of inertia
+
+    J_VAL = 2*I_VAL
+
+    ! Diameter / thickness ratio
+
+    DT_RATIO = OD_VAL/WT_VAL
+
+    ! ---------------------------------------------------------------
+    ! 7.2 EXTRACT PIPE288 ELEMENT RESULTS
+    ! ---------------------------------------------------------------
+
+    ! Node I
+
+    *GET,FX_I,ELEM,E_NUM,SMISC,1
+    *GET,MY_I,ELEM,E_NUM,SMISC,2
+    *GET,MZ_I,ELEM,E_NUM,SMISC,3
+    *GET,TQ_I,ELEM,E_NUM,SMISC,4
+
+    *GET,PI_I,ELEM,E_NUM,SMISC,61
+    *GET,PE_I,ELEM,E_NUM,SMISC,62
+
+    ! Node J
+
+    *GET,FX_J,ELEM,E_NUM,SMISC,14
+    *GET,MY_J,ELEM,E_NUM,SMISC,15
+    *GET,MZ_J,ELEM,E_NUM,SMISC,16
+    *GET,TQ_J,ELEM,E_NUM,SMISC,17
+
+    *GET,PI_J,ELEM,E_NUM,SMISC,65
+    *GET,PE_J,ELEM,E_NUM,SMISC,66
+
+    ! ---------------------------------------------------------------
+    ! 7.3 CALCULATE THERMAL STRESS
+    ! ---------------------------------------------------------------
+
+    ST_I = 0
+    ST_J = 0
+
+    *IF,RESTRAINED,EQ,1,THEN
+
+        *IF,USE_THERMAL,EQ,1,THEN
+
+            DTEMP = T_INSTALL-T_OPER
+
+            ST_I = E_MOD*ALPHA*DTEMP
+            ST_J = ST_I
+
+        *ENDIF
+
+    *ENDIF
+
+    ! ---------------------------------------------------------------
+    ! 7.4 CALCULATE NODE I STRESSES
+    ! ---------------------------------------------------------------
+
+    DP_I = PI_I-PE_I
+
+    ! Hoop stress
+    !
+    ! D/t >= 30 : Barlow expression
+    ! D/t < 30  : Alternative thick-wall pressure expression
+
+    *IF,DT_RATIO,LT,30,THEN
+
+        SH_I = DP_I*(OD_VAL-WT_VAL)/(2*WT_VAL)
+
+    *ELSE
+
+        SH_I = DP_I*OD_VAL/(2*WT_VAL)
+
+    *ENDIF
+
+    ! Pressure-induced longitudinal stress
+
+    *IF,RESTRAINED,EQ,1,THEN
+
+        SP_I = 0.3*SH_I
+
+    *ELSE
+
+        SP_I = 0.5*SH_I
+
+    *ENDIF
+
+    ! Axial direct stress
+
+    SX_I = FX_I/AREA_VAL
+
+    ! Resultant bending moment
+
+    MY2 = MY_I**2
+    MZ2 = MZ_I**2
+
+    MB2 = MY2+MZ2
+
+    *IF,MB2,LT,0,THEN
+        /COM, ERROR: INVALID BENDING MOMENT
+        *RETURN
+    *ENDIF
+
+    MB_I = SQRT(MB2)
+
+    ! Bending stress
+
+    SB_I = MB_I/Z_VAL
+
+    ! Torsional shear stress
+
+    TAU_I = 0
+
+    *IF,USE_TORSION,EQ,1,THEN
+
+        TAU_I = TQ_I*(OD_VAL/2)/J_VAL
+
+    *ENDIF
+
+    ! ---------------------------------------------------------------
+    ! 7.5 CALCULATE NODE J STRESSES
+    ! ---------------------------------------------------------------
+
+    DP_J = PI_J-PE_J
+
+    *IF,DT_RATIO,LT,30,THEN
+
+        SH_J = DP_J*(OD_VAL-WT_VAL)/(2*WT_VAL)
+
+    *ELSE
+
+        SH_J = DP_J*OD_VAL/(2*WT_VAL)
+
+    *ENDIF
+
+    *IF,RESTRAINED,EQ,1,THEN
+
+        SP_J = 0.3*SH_J
+
+    *ELSE
+
+        SP_J = 0.5*SH_J
+
+    *ENDIF
+
+    SX_J = FX_J/AREA_VAL
+
+    MY2 = MY_J**2
+    MZ2 = MZ_J**2
+
+    MB2 = MY2+MZ2
+
+    MB_J = SQRT(MB2)
+
+    SB_J = MB_J/Z_VAL
+
+    TAU_J = 0
+
+    *IF,USE_TORSION,EQ,1,THEN
+
+        TAU_J = TQ_J*(OD_VAL/2)/J_VAL
+
+    *ENDIF
+
+    ! ===============================================================
+    ! 8. INITIALIZE ELEMENT MAXIMUM RESULTS
+    ! ===============================================================
+
+    ELEM_VM_MAX = 0
+    ELEM_HOOP_MAX = 0
+
+    ELEM_AX_MAX = 0
+    ELEM_AX_TMAX = 0
+    ELEM_AX_CMAX = 0
+
+    ELEM_COMB_MAX = 0
+
+    ! ===============================================================
+    ! 9. NODE I: EVALUATE BOTH BENDING SIGNS
+    ! ===============================================================
+
+    *DO,ISIGN,1,2
+
+        BEND_SIGN = 1
+
+        *IF,ISIGN,EQ,2,THEN
+            BEND_SIGN = -1
+        *ENDIF
+
+        SL_TEMP = SP_I+ST_I+SX_I+BEND_SIGN*SB_I
+
+        SL_ABS = ABS(SL_TEMP)
+
+        ! Maximum absolute longitudinal stress
+
+        *IF,SL_ABS,GT,ELEM_AX_MAX,THEN
+            ELEM_AX_MAX = SL_ABS
+        *ENDIF
+
+        ! Maximum tensile longitudinal stress
+
+        *IF,SL_TEMP,GT,ELEM_AX_TMAX,THEN
+            ELEM_AX_TMAX = SL_TEMP
+        *ENDIF
+
+        ! Maximum compressive longitudinal stress magnitude
+
+        *IF,SL_TEMP,LT,0,THEN
+
+            SL_COMP = ABS(SL_TEMP)
+
+            *IF,SL_COMP,GT,ELEM_AX_CMAX,THEN
+                ELEM_AX_CMAX = SL_COMP
+            *ENDIF
+
+        *ENDIF
+
+        ! Von Mises stress
+
+        VM_TERM = SL_TEMP**2+SH_I**2-SL_TEMP*SH_I
+
+        VM_TERM = VM_TERM+3*TAU_I**2
+
+        *IF,VM_TERM,LT,0,THEN
+            /COM, ERROR: NEGATIVE VON MISES RADICAND
+            *RETURN
+        *ENDIF
+
+        VM_TEMP = SQRT(VM_TERM)
+
+        *IF,VM_TEMP,GT,ELEM_VM_MAX,THEN
+            ELEM_VM_MAX = VM_TEMP
+        *ENDIF
+
+        ! Combined biaxial stress
+
+        *IF,COMB_METHOD,EQ,1,THEN
+
+            TERM1 = ABS(SH_I-SL_TEMP)
+            TERM2 = ABS(SH_I)
+            TERM3 = ABS(SL_TEMP)
+
+            COMB_TEMP = TERM1
+
+            *IF,TERM2,GT,COMB_TEMP,THEN
+                COMB_TEMP = TERM2
+            *ENDIF
+
+            *IF,TERM3,GT,COMB_TEMP,THEN
+                COMB_TEMP = TERM3
+            *ENDIF
+
+        *ELSE
+
+            COMB_TERM = SL_TEMP**2-SL_TEMP*SH_I+SH_I**2
+
+            *IF,COMB_TERM,LT,0,THEN
+                /COM, ERROR: NEGATIVE COMBINED STRESS RADICAND
+                *RETURN
+            *ENDIF
+
+            COMB_TEMP = SQRT(COMB_TERM)
+
+        *ENDIF
+
+        *IF,COMB_TEMP,GT,ELEM_COMB_MAX,THEN
+            ELEM_COMB_MAX = COMB_TEMP
+        *ENDIF
+
+    *ENDDO
+
+    *IF,SH_I,GT,ELEM_HOOP_MAX,THEN
+        ELEM_HOOP_MAX = SH_I
+    *ENDIF
+
+    ! ===============================================================
+    ! 10. NODE J: EVALUATE BOTH BENDING SIGNS
+    ! ===============================================================
+
+    *DO,ISIGN,1,2
+
+        BEND_SIGN = 1
+
+        *IF,ISIGN,EQ,2,THEN
+            BEND_SIGN = -1
+        *ENDIF
+
+        SL_TEMP = SP_J+ST_J+SX_J+BEND_SIGN*SB_J
+
+        SL_ABS = ABS(SL_TEMP)
+
+        *IF,SL_ABS,GT,ELEM_AX_MAX,THEN
+            ELEM_AX_MAX = SL_ABS
+        *ENDIF
+
+        *IF,SL_TEMP,GT,ELEM_AX_TMAX,THEN
+            ELEM_AX_TMAX = SL_TEMP
+        *ENDIF
+
+        *IF,SL_TEMP,LT,0,THEN
+
+            SL_COMP = ABS(SL_TEMP)
+
+            *IF,SL_COMP,GT,ELEM_AX_CMAX,THEN
+                ELEM_AX_CMAX = SL_COMP
+            *ENDIF
+
+        *ENDIF
+
+        ! Von Mises stress
+
+        VM_TERM = SL_TEMP**2+SH_J**2-SL_TEMP*SH_J
+
+        VM_TERM = VM_TERM+3*TAU_J**2
+
+        *IF,VM_TERM,LT,0,THEN
+            /COM, ERROR: NEGATIVE VON MISES RADICAND
+            *RETURN
+        *ENDIF
+
+        VM_TEMP = SQRT(VM_TERM)
+
+        *IF,VM_TEMP,GT,ELEM_VM_MAX,THEN
+            ELEM_VM_MAX = VM_TEMP
+        *ENDIF
+
+        ! Combined biaxial stress
+
+        *IF,COMB_METHOD,EQ,1,THEN
+
+            TERM1 = ABS(SH_J-SL_TEMP)
+            TERM2 = ABS(SH_J)
+            TERM3 = ABS(SL_TEMP)
+
+            COMB_TEMP = TERM1
+
+            *IF,TERM2,GT,COMB_TEMP,THEN
+                COMB_TEMP = TERM2
+            *ENDIF
+
+            *IF,TERM3,GT,COMB_TEMP,THEN
+                COMB_TEMP = TERM3
+            *ENDIF
+
+        *ELSE
+
+            COMB_TERM = SL_TEMP**2-SL_TEMP*SH_J+SH_J**2
+
+            *IF,COMB_TERM,LT,0,THEN
+                /COM, ERROR: NEGATIVE COMBINED STRESS RADICAND
+                *RETURN
+            *ENDIF
+
+            COMB_TEMP = SQRT(COMB_TERM)
+
+        *ENDIF
+
+        *IF,COMB_TEMP,GT,ELEM_COMB_MAX,THEN
+            ELEM_COMB_MAX = COMB_TEMP
+        *ENDIF
+
+    *ENDDO
+
+    *IF,SH_J,GT,ELEM_HOOP_MAX,THEN
+        ELEM_HOOP_MAX = SH_J
+    *ENDIF
+
+    ! ===============================================================
+    ! 11. CALCULATE UTILIZATION RATIOS
+    ! ===============================================================
+
+    VM_RATIO(II) = ELEM_VM_MAX/SMYS
+
+    HOOP_RATIO(II) = ELEM_HOOP_MAX/HOOP_ALLOW
+
+    *IF,RESTRAINED,EQ,1,THEN
+
+        AXIAL_RATIO(II) = ELEM_AX_MAX/AXIAL_ALLOW
+
+        COMB_RATIO(II) = ELEM_COMB_MAX/COMB_ALLOW
+
+    *ELSE
+
+        ! Unrestrained longitudinal check is tensile stress based.
+
+        AXIAL_RATIO(II) = ELEM_AX_TMAX/AXIAL_ALLOW
+
+        COMB_RATIO(II) = -1
+
+    *ENDIF
+
+    ! Store stresses
+
+    VM_STRESS(II) = ELEM_VM_MAX
+
+    HOOP_STRESS(II) = ELEM_HOOP_MAX
+
+    AXIAL_STRESS(II) = ELEM_AX_MAX
+
+    AXIAL_COMP(II) = ELEM_AX_CMAX
+
+    COMB_STRESS(II) = ELEM_COMB_MAX
+
+    ! ===============================================================
+    ! 12. UPDATE GLOBAL MAXIMUM RESULTS
+    ! ===============================================================
+
+    *IF,VM_RATIO(II),GT,MAX_VM,THEN
+
+        MAX_VM = VM_RATIO(II)
+        MAX_VM_ELEM = E_NUM
+
+    *ENDIF
+
+    *IF,HOOP_RATIO(II),GT,MAX_HOOP,THEN
+
+        MAX_HOOP = HOOP_RATIO(II)
+        MAX_HOOP_ELEM = E_NUM
+
+    *ENDIF
+
+    *IF,AXIAL_RATIO(II),GT,MAX_AXIAL,THEN
+
+        MAX_AXIAL = AXIAL_RATIO(II)
+        MAX_AXIAL_ELEM = E_NUM
+
+    *ENDIF
+
+    *IF,AXIAL_COMP(II),GT,MAX_AX_COMP,THEN
+
+        MAX_AX_COMP = AXIAL_COMP(II)
+        MAX_AX_COMP_ELEM = E_NUM
+
+    *ENDIF
+
+    *IF,RESTRAINED,EQ,1,THEN
+
+        *IF,COMB_RATIO(II),GT,MAX_COMB,THEN
+
+            MAX_COMB = COMB_RATIO(II)
+            MAX_COMB_ELEM = E_NUM
+
+        *ENDIF
+
+    *ENDIF
+
+*ENDDO
+
+! =====================================================================
+! 13. RESULT SUMMARY
+! =====================================================================
+
+/COM, =========================================================
+/COM, ASME B31.8-2022 PIPE288 STRESS CHECK - REVISION 2.3
+/COM, =========================================================
+
+/COM, NUMBER OF PIPE ELEMENTS = %NUM_ELEMS%
+
+/COM, SMYS = %SMYS%
+/COM, F DESIGN FACTOR = %F_DES%
+/COM, E JOINT FACTOR = %E_JOINT%
+/COM, T TEMPERATURE FACTOR = %T_DERATE%
+
+/COM, RESTRAINED OPTION = %RESTRAINED%
+/COM, USE TORSION = %USE_TORSION%
+/COM, USE THERMAL = %USE_THERMAL%
+
+/COM, ---------------------------------------------------------
+/COM, VON MISES STRESS - INFORMATIONAL ONLY
+/COM, ---------------------------------------------------------
+
+/COM, MAX VM RATIO = %MAX_VM%
+/COM, CRITICAL ELEMENT = %MAX_VM_ELEM%
+
+/COM, ---------------------------------------------------------
+/COM, HOOP STRESS
+/COM, ---------------------------------------------------------
+
+/COM, MAX HOOP RATIO = %MAX_HOOP%
+/COM, CRITICAL ELEMENT = %MAX_HOOP_ELEM%
+
+*IF,MAX_HOOP,LE,1.0,THEN
+    /COM, HOOP STRESS STATUS: PASS
+*ELSE
+    /COM, HOOP STRESS STATUS: FAIL
+*ENDIF
+
+/COM, ---------------------------------------------------------
+/COM, LONGITUDINAL STRESS
+/COM, ---------------------------------------------------------
+
+/COM, MAX AXIAL RATIO = %MAX_AXIAL%
+/COM, CRITICAL ELEMENT = %MAX_AXIAL_ELEM%
+
+*IF,MAX_AXIAL,LE,1.0,THEN
+    /COM, LONGITUDINAL STRESS STATUS: PASS
+*ELSE
+    /COM, LONGITUDINAL STRESS STATUS: FAIL
+*ENDIF
+
+/COM, ---------------------------------------------------------
+/COM, MAXIMUM COMPRESSIVE LONGITUDINAL STRESS (INFORMATIONAL)
+/COM, ---------------------------------------------------------
+
+/COM, MAX COMPRESSIVE STRESS = %MAX_AX_COMP%
+/COM, CRITICAL ELEMENT = %MAX_AX_COMP_ELEM%
+
+*IF,RESTRAINED,EQ,1,THEN
+
+    /COM, -----------------------------------------------------
+    /COM, COMBINED BIAXIAL STRESS
+    /COM, -----------------------------------------------------
+
+    /COM, COMBINED METHOD = %COMB_METHOD%
+    /COM, K FACTOR = %K_COMB%
+
+    /COM, MAX COMBINED RATIO = %MAX_COMB%
+    /COM, CRITICAL ELEMENT = %MAX_COMB_ELEM%
+
+    *IF,MAX_COMB,LE,1.0,THEN
+        /COM, COMBINED STRESS STATUS: PASS
+    *ELSE
+        /COM, COMBINED STRESS STATUS: FAIL
+    *ENDIF
+
+*ELSE
+
+    /COM, COMBINED CHECK: NOT APPLICABLE
+    /COM, UNRESTRAINED PIPE
+
+*ENDIF
+
+/COM, =========================================================
+/COM, END OF STRESS CHECK
+/COM, =========================================================
+
+! =====================================================================
+! 14. CREATE ELEMENT TABLES
+! =====================================================================
+
+ALLSEL,ALL
+
+ESEL,S,TYPE,,PIPE_TYPE
+
+ETABLE,ERAS
+
+! Use valid SMISC entries as initial placeholders.
+! DETAB will replace their values with calculated ratios.
+
+ETABLE,VMRAT,SMISC,1
+ETABLE,HPRAT,SMISC,1
+ETABLE,AXRAT,SMISC,1
+ETABLE,CBRAT,SMISC,1
+
+! Populate calculated results
+
+*DO,II,1,NUM_ELEMS
+
+    E_NUM = ELEM_LIST(II)
+
+    DETAB,E_NUM,VMRAT,VM_RATIO(II)
+
+    DETAB,E_NUM,HPRAT,HOOP_RATIO(II)
+
+    DETAB,E_NUM,AXRAT,AXIAL_RATIO(II)
+
+    DETAB,E_NUM,CBRAT,COMB_RATIO(II)
+
+*ENDDO
+
+!=======================================================================
+! changes background color to white
+!=======================================================================
+
+! 4. Set up graphics for a white background and thick lines
+! White background (index 0) and black lines/text (index 15)
+/RGB, INDEX, 100, 100, 100, 0
+/RGB, INDEX, 0, 0, 0, 15
+
+! Set line thickness (value 2 is typically thick; 1 is thin)
+/GRAPHICS, POWER
+/DEVICE, VECTOR, 2
+!/GFILE, 1200, ! Optional: Set resolution (1200 px)
+
+! 5. Configure the PNG output to a specific folder
+! Note: The folder must exist beforehand. Use double backslashes or forward slashes.
+!/SHOW, 'result picture\pipe element stress ratio', PNG
+
+! 6. Plot the element table
+!PLETAB, VMisesRatio, NOAV
+
+! 7. Close the graphics file and reset settings
+!/SHOW, CLOSE
+!/DEVICE, VECTOR, 0
+!/REPLOT 
+
+! =====================================================================
+! 15. DISPLAY ELEMENT TABLES
+! =====================================================================
+
+/COM, ---------------------------------------------------------
+/COM, VON MISES RATIO TO SMYS - INFORMATIONAL
+/COM, ---------------------------------------------------------
+
+PLETAB,VMRAT,NOAV
+
+/COM, ---------------------------------------------------------
+/COM, HOOP STRESS RATIO
+/COM, ---------------------------------------------------------
+
+PLETAB,HPRAT,NOAV
+
+/COM, ---------------------------------------------------------
+/COM, LONGITUDINAL STRESS RATIO
+/COM, ---------------------------------------------------------
+
+PLETAB,AXRAT,NOAV
+
+*IF,RESTRAINED,EQ,1,THEN
+
+    /COM, -----------------------------------------------------
+    /COM, COMBINED BIAXIAL STRESS RATIO
+    /COM, -----------------------------------------------------
+
+    PLETAB,CBRAT,NOAV
+
+*ENDIF
+
+! =====================================================================
+! 16. RESTORE ELEMENT SELECTION
+! =====================================================================
+
+!ALLSEL,ALL
+
+FINISH
+
+/COM, -----------------------------------------------------
+/COM, END OF MACRO
+/COM, 
+/COM, VERSION : 2.3
+/COM, DATE    : DECEMBER 2026
+/COM, 
+/COM, STANDARD:
+/COM, ASME B31.8-2022
+/COM, 
+/COM, ELEMENT:
+/COM, ANSYS PIPE288
+/COM,
+/COM, Developer: Mahdi Bazaz
+/COM, Bazaz.Dev@Gmail.Com
+/COM, 
+/COM, -----------------------------------------------------
