@@ -1,0 +1,406 @@
+! -------------------------------------------------------------------------
+! checks pipeline stress ratio by considerong
+! DNV-ST-F101 (2021) load controlled criteria
+! show the result as an element table named
+! DNVratio
+!
+! Developer: mahdi Bazaz, Bazaz.Dev@Gmail.Com, Dec. 2026, version 1.1
+! -------------------------------------------------------------------------
+FINISH
+/POST1
+SET,LAST
+SAVE
+! -------------------------------------------------------------------------
+! 1. USER INPUT PARAMETERS (Ensure consistent units, e.g., N, m, kg)
+! -------------------------------------------------------------------------
+! fy = ...       ! Yield strength (=SMYS)      (N/m2)
+! fu = ...       ! fu or SMTS                  (N/m2)
+! pi = ...       ! Internal pressure           (N/m2)
+! pe = ...       ! External pressure           (N/m2)
+! OD = ...       ! Outer diameter of the pipe  (m)
+! WT = ..        ! Wall thickness of pipe      (m)
+! t_mod = ...    ! Modeled wall thickness of PIPE288
+! gamma_m = ...  ! Material resistance factor (e.g., 1.15)
+! gamma_SC_LB = ... ! Safety class factor (e.g., 1.0)
+! Tfab = ...     ! for example 12.5% of WT for fabrication tolerances
+!    Please note that it is persumed that CR (Corrosion Allowance) is 
+! already considered during defining WT of pipe
+! gamma_f = ...  ! Table 4-4 Load effect factor combinations
+! gamma_c = ...  ! Table 4-5 Condition load effect factors, γC
+! 
+!
+! -------------------------------------------------------------------------
+! 2. SELECT PIPE288 ELEMENTS AND INITIALIZE ARRAYS
+! -------------------------------------------------------------------------
+! --- 1. Select pipe elements and store their IDs ---
+pipe_el_type = 1
+ESEL, S, TYPE, , pipe_el_type      ! Select elements of type 1 (PIPE288)
+!---------------------------------------------------------------------
+! Get element number
+!---------------------------------------------------------------------
+*GET, num_elems, ELEM, 0, COUNT    ! Get the number of selected elements
+*IF, num_elems, EQ, 0, THEN
+    /COM, ERROR: No elements of Type 1 found!
+    *RETURN
+*ENDIF
+!
+NELEM=num_elems
+!
+!
+*DIM, elemList, ARRAY, num_elems   ! Dimension array to hold element IDs
+*VGET, elemList(1), ELEM, , ELIST  ! Fill array with selected element IDs
+!
+!
+! --- initial array to store data
+!
+*DIM, OD_			,ARRAY,num_elems
+*DIM, WT_			,ARRAY,num_elems
+*DIM, pInt_			,ARRAY,num_elems
+*DIM, pExt_			,ARRAY,num_elems
+! array parameters, set by user
+*DIM, SMYS_			,ARRAY,num_elems
+*DIM, fy_			,ARRAY,num_elems
+*DIM, fu_			,ARRAY,num_elems
+*DIM, tFab_			,ARRAY,num_elems
+*DIM, gamma_m_		,ARRAY,num_elems
+*DIM, gamma_SC_LB_	,ARRAY,num_elems
+*DIM, gamma_f_		,ARRAY,num_elems
+*DIM, gamma_c_		,ARRAY,num_elems
+*DIM, t2_			,ARRAY,num_elems
+*DIM, pb_			,ARRAY,num_elems
+!
+! for DNV-St-F101 (2021) load controled ratio
+*DIM, dnv_ratio		, ARRAY, num_elems
+*DIM, elem_nums		, ARRAY, num_elems
+*DIM, MSd_	   		, ARRAY, num_elems
+*DIM, SSd_     		, ARRAY, num_elems
+*DIM, term_bending_	, ARRAY, num_elems
+*DIM, term_axial_sq_, ARRAY, num_elems
+!
+! --- 2. Loop over each element to extract data ---
+! -------------------------------------------------------------------------
+! Get WT, OD, internal pressure, external pressure, if not defined
+! -------------------------------------------------------------------------
+*DO, ii, 1, num_elems
+    Eid = elemList(ii)             ! Current element ID
+    
+    ! --- Retrieve Section ID for the current element ---
+    *GET, secid, ELEM, Eid, ATTR, SEC
+    
+    ! --- Retrieve OD and WT from the Section Definition (SECDATA) ---
+    ! For a PIPE section: SECDATA, OD, WT
+    *GET, OD_(ii), PIPE, secid, DATA, 1   ! 1st value in SECDATA = Outer Diameter
+    *GET, WT_(ii), PIPE, secid, DATA, 2   ! 2nd value in SECDATA = Wall Thickness
+
+    ! --- Retrieve Internal and External Pressures from Element Solution ---
+    ! Internal Pressure (INT PRESS): SMISC 61 (Node I) / 65 (Node J)
+    ! External Pressure (EXT PRESS): SMISC 62 (Node I) / 66 (Node J)
+    *GET, pInt_(ii), ELEM, Eid, SMISC, 61
+    *GET, pExt_(ii), ELEM, Eid, SMISC, 62
+    
+    ! --- Optional: Store or print the retrieved data ---
+    ! Example: Print to the output window
+    !*MSG, INFO, Eid, OD_val, WT_val, PInt_(ii), pExt_(ii)
+    !Element %I: OD = %G, WT = %G, P_int = %G, P_ext = %G
+    
+    ! You can also store these values in an array if needed for later use:
+    ! *SET, results(ii,1), Eid
+    ! *SET, results(ii,2), OD_val
+    ! *SET, results(ii,3), WT_val
+    ! *SET, results(ii,4), P_int
+    ! *SET, results(ii,5), P_ext
+    
+*ENDDO 
+!
+!
+!  checks for some parameters if they are not assigned earlier.
+!
+	! fy
+	*GET, _type, PARM, fy, TYPE
+	*IF, _type, EQ, -1, THEN
+		*SET, fy,  415000000 
+	*ENDIF
+	! SMYS
+	*GET, _type, PARM, SMYS, TYPE
+	*IF, _type, EQ, -1, THEN
+		*SET, SMYS,  fy 
+	*ENDIF	
+	!
+	! fu
+	*GET, _type, PARM, fu, TYPE
+	*IF, _type, EQ, -1, THEN
+		*SET, fu, 1.25*fy
+	*ENDIF
+	!
+	! gamma_m
+	*GET, _type, PARM, gamma_m, TYPE
+	*IF, _type, EQ, -1, THEN
+		*SET, gamma_m, 1.15
+	*ENDIF
+	!
+	! gamma_SC_LB
+	*GET, _type, PARM, gamma_SC_LB, TYPE
+	*IF, _type, EQ, -1, THEN
+		*SET, gamma_SC_LB, 1.00
+	*ENDIF
+	!
+	! Tfab_ratio
+	*GET, _type, PARM, Tfab_ratio, TYPE
+	*IF, _type, EQ, -1, THEN
+		*SET, Tfab_ratio, 12.5/100
+	*ENDIF
+	! gamma_f
+	*GET, _type, PARM, gamma_f, TYPE
+	*IF, _type, EQ, -1, THEN
+		*SET, gamma_f, 1.2
+	*ENDIF
+	! gamma_c
+	*GET, _type, PARM, gamma_c, TYPE
+	*IF, _type, EQ, -1, THEN
+		*SET, gamma_c, 1.07
+	*ENDIF
+	
+!
+! --- 2.1 Loop over each element to store some data 	---
+! --- you can modify if there is different values for	---
+! --- for different elements							---
+!
+*DO, ii, 1, num_elems
+
+	SMYS_(ii)			=SMYS
+	fy_(ii)				=fy
+	fu_(ii)				=fu
+	tFab_(ii)			=Tfab_ratio
+	gamma_m_(ii)		=gamma_m
+	gamma_SC_LB_(ii)	=gamma_SC_LB
+	t2_(ii)				=WT_(ii)-WT_(ii)*tFab_(ii)
+	pb_(ii)				=-1
+	gamma_f_(ii)		=gamma_f
+	gamma_c_(ii)		=gamma_c
+*ENDDO 
+!
+! -------------------------------------------------------------------------
+! 3. CONSTANT CALCULATIONS (Since pipe properties are uniform)
+! -------------------------------------------------------------------------
+!
+!
+! PI
+*GET, _type, PARM, PI, TYPE
+*IF, _type, EQ, -1, THEN
+    *SET, PI, ACOS(-1.0)
+*ENDIF
+pi_val=PI
+!
+!
+!
+! Store element numbers in an array to avoid modifying selection in loop
+*DO, ii, 1, num_elems
+    *GET, elem_nums(ii), ELEM, 0, NUM, MIN
+    ESEL, U, ELEM, , elem_nums(ii)
+*ENDDO
+!
+! -------------------------------------------------------------------------
+! 4. LOOP OVER ALL ELEMENTS TO CALCULATE DNV RATIO
+! -------------------------------------------------------------------------
+*DO, ii, 1, num_elems
+    e_num = elem_nums(ii)
+	!
+	! calculate pressure term 
+	!
+	! Combined loading factor beta
+	beta = (60.0-OD_(ii)/t2_(ii))/90.0
+	!
+	! Characteristic flow stress ratio alpha_c
+	alpha_c = 1+beta*(fu_(ii)/fy_(ii)-1)
+	!
+	! Characteristic moment capacity Mc(t2) - Eq 5.26
+	Mc = t2_(ii)*alpha_c*fy_(ii)*(OD_(ii)-t2_(ii))**2
+	!
+	! Characteristic effective axial force capacity Sc(t2) - Eq 5.27
+	Sc = alpha_c*fy_(ii)*pi_val*(OD_(ii) - t2_(ii))*t2_(ii)
+	!
+	!
+	fu_115=fu_(ii)/1.15
+	min_fy_fu_115 = fy_(ii)
+	!
+	*IF,min_fy_fu_115, LE, fu_115,THEN
+		min_fy_fu_115=fy_(ii)
+	*ELSE
+	   min_fy_fu_115=fu_115
+	*ENDIF
+	!
+	! Burst pressure pb (Standard DNV Eq 5.9)
+	pb_(ii)=(2*min_fy_fu_115*t2_(ii))/(OD_(ii)-t2_(ii))*1.1547
+	!
+	! Pressure factor gamma_p - Eq 5.25
+	p_ratio = (pInt_(ii) - pExt_(ii)) / pb_(ii)
+	*IF,p_ratio, LE, 0.6666,THEN
+		gamma_p=1-beta
+	*ELSE
+	   gamma_p = 1-3*beta*(1-p_ratio)
+	*ENDIF
+	!
+	! Pre-calculate Term2 from Eq 5.24 (constant for all elements)
+	!
+	! Pre-calculate Term2 from Eq 5.24 (constant for all elements)
+	!
+	Term2 = (gamma_p*p_ratio/alpha_c)**2
+	!
+    ! Extract results from PIPE288 (SMISC)
+    *GET, Axial_I, ELEM, e_num, SMISC, 1   ! Axial Force at Node I
+    *GET, Axial_J, ELEM, e_num, SMISC, 14   ! Axial Force at Node J
+    *GET, My_I, ELEM, e_num, SMISC, 2      ! Bending Moment Y at Node I
+    *GET, My_J, ELEM, e_num, SMISC, 15     ! Bending Moment Y at Node J
+    *GET, Mz_I, ELEM, e_num, SMISC, 3      ! Bending Moment Z at Node I
+    *GET, Mz_J, ELEM, e_num, SMISC, 16     ! Bending Moment Z at Node J
+    !
+    ! Calculate maximum absolute axial force (SSd)
+    *IF, ABS(Axial_I), GT, ABS(Axial_J), THEN
+        SSd = ABS(Axial_I)
+    *ELSE
+        SSd = ABS(Axial_J)
+    *ENDIF
+	SSd_(ii)=SSd*gamma_c_(ii)*gamma_f_(ii)
+    !
+    ! OPTIONAL: If you need Effective Axial Force (S_Sd), uncomment below:
+    ! Ai = pi_val * (D - 2*t2)**2 / 4.0
+    ! Ae = pi_val * D**2 / 4.0
+    ! SSd = SSd + pi*Ai - pe*Ae  ! Ensure sign convention matches your model
+    
+    ! Calculate maximum resultant bending moment (MSd)
+    M_I = SQRT(My_I**2 + Mz_I**2)
+    M_J = SQRT(My_J**2 + Mz_J**2)
+    *IF, M_I, GT, M_J, THEN
+        MSd = M_I
+    *ELSE
+        MSd = M_J
+    *ENDIF
+	MSd_(ii)=MSd*gamma_c_(ii)*gamma_f_(ii)
+    !
+    ! Calculate Eq 5.24 LHS Interaction Ratio
+	!
+	! Define common multiplier
+	common_mult = gamma_m*gamma_SC_LB
+	!
+	! Calculate the bending term: (gamma_m * gamma_SC_LB * MSd / Mc)
+	term_bending = common_mult*MSd/Mc
+	term_bending_(ii)=term_bending
+	!
+	! Calculate the axial term: (gamma_m * gamma_SC_LB * SSd / Sc)
+	term_axial = common_mult*SSd/Sc
+	!
+	! Calculate the square of the axial term: (term_axial)^2
+	term_axial_sq = (term_axial)**2
+	term_axial_sq_(ii)=term_axial_sq
+	!
+	! Calculate Bracket1: term_bending + term_axial_sq
+	Bracket1 = term_bending + term_axial_sq
+	!
+	!    Bracket1 = (gamma_m* gamma_SC_LB * MSd / Mc) + (gamma_m * gamma_SC_LB * SSd / Sc)**2
+    Term1 = (Bracket1)**2
+	!
+    dnv_ratio(ii) = Term1 + Term2
+	!	
+!	/COM, Axial_I 		= %Axial_I%
+!	/COM, Axial_J 		= %Axial_J%
+!	/COM, My_I	 		= %My_I%
+!	/COM, My_J	 		= %My_J%
+!	/COM, Mz_I	 		= %Mz_I%
+!	/COM, Mz_J	 		= %Mz_J%
+!	/COM, common_mult 	= %common_mult%
+!	/COM, term_bending	= %term_bending%
+!	/COM, term_axial	= %term_axial%
+!	/COM, term_axial_sq = %term_axial_sq%
+!	/COM, Term1			= %Term1%
+!	/COM, Term2			= %Term2%	
+!	/COM, dnv_ratio 	= %dnv_ratio(ii)%
+*ENDDO
+!
+! -------------------------------------------------------------------------
+! 5. FIND MAXIMUM RATIO AND REPORT
+! -------------------------------------------------------------------------
+max_ratio = -1.0
+
+*DO, i, 1, num_elems
+    *IF, dnv_ratio(i), GT, max_ratio, THEN
+        max_ratio = dnv_ratio(i)
+    *ENDIF
+*ENDDO
+!
+! Report maximum
+/COM, ---------------------------------------------------------
+/COM, DNV-ST-F101 Combined Loading Check Results (Eq. 5.24)
+/COM, ---------------------------------------------------------
+/COM, Maximum Interaction Ratio = %max_ratio%
+/COM, Occurred at Element(s):
+!    
+! Tolerance to catch floating point rounding errors
+tolerance = 0.000001*max_ratio
+*DO, i, 1, num_elems
+    *IF, ABS(dnv_ratio(i) - max_ratio), LE, tolerance, THEN
+        /COM,   - Element Number: %elem_nums(i)%
+    *ENDIF
+*ENDDO
+
+*IF, max_ratio, LE, 1.0, THEN
+    /COM, STATUS: PASS (Ratio <= 1.0)
+*ELSE
+    /COM, STATUS: FAIL (Ratio > 1.0)
+*ENDIF
+/COM, ---------------------------------------------------------
+
+! Restore selection of all elements
+!ESEL, ALL 
+
+ESEL,S,TYPE,,1
+
+! show dnv stress ratio as a table
+!
+Etable, DNVratio, s, EQV
+*do, ii, 1, num_elems
+	DETAB, ii, DNVratio,   dnv_ratio(ii)
+*enddo
+PLETAB, DNVratio, NOAV
+!
+!ETABLE,FX_I,SMISC, 1
+!ETABLE,REFL 
+!PLETAB,FX_I,NOAV
+!AVPRIN,0, , 
+!ETABLE,FX_J,SMISC, 14   
+!ETABLE,REFL 
+!PLETAB,FX_J,NOAV
+!AVPRIN,0, , 
+!ETABLE,MY_I,SMISC, 2
+!ETABLE,REFL 
+!PLETAB,MY_I,NOAV
+!ETABLE,MZ_I,SMISC, 3
+!ETABLE,REFL 
+!PLETAB,MZ_I,NOAV
+!AVPRIN,0, , 
+!
+!
+!	Graphic setting:
+!  you can ignore the rest if no changes you want to apply on
+! graphical display setting
+!
+! Set up graphics for a white background and thick lines
+! White background (index 0) and black lines/text (index 15)
+/RGB, INDEX, 100, 100, 100, 0
+/RGB, INDEX, 0, 0, 0, 15
+!/REPLOT 
+!
+!
+verticalScale   = 10.0
+horizontalScale = 1.00
+!
+/SHRINK,0.5   
+/ESHAPE,0.0 
+/EFACET,1   
+/RATIO,1,horizontalScale,verticalScale   
+/CFORMAT,32,0   
+/REPLOT 
+
+
+
+
+
