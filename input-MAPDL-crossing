@@ -1,0 +1,381 @@
+!
+! Commands as input of ANSYS MECHANICAL
+!
+FINISH  
+/PREP7  
+! Modeling a submarine pipe in ANSYS APDL (2021, R2)
+! For a submarine crossing
+! Y axis is vertical
+! X axis is longitudinal
+! Unit is metric (kg, N, m)
+! One side is fixed for installtion, the another side has laying tension
+
+/title, pipeline crossing analysis - pipe_16
+/FILNAME,pipe_16,1
+*SET,El_Len,1   ! m, Element length
+*SET,OD,0.762   ! m, pipe od
+*SET,WT,0.0254   ! m, pipe WT
+*SET,CCW,0.06   ! m, pipe CCW
+*SET,density_pipe,7850   ! kg/m3, pipe density
+*SET,density_CCW,3040   ! kg/m3, CCW density
+*SET,density_Water,1025   ! kg/m3, seawater density
+*SET,density_Content,47   ! kg/m3, content density
+*SET,gr,9.81   ! m/s2, gr
+*SET,E_s,200000000000   ! N/m2, E (module of Elasticity) of pipe
+*SET,Nu_pipe,0.3   ! -, Nu (Poisson ratio of pipe)
+
+
+
+! Useful for weight, as no density is set
+
+*SET,w_content,745.07   ! N/m/Element, content weight
+*SET,w_pipe,16032.21   ! N/m/Element, pipe weight
+*SET,w_coating,18483.13   ! N/m/Element, coating weight
+*SET,w_buoyancy,-26274.38   ! N/m/Element, buoyancy load (Operation)
+
+*SET,w_MarineGrowth_Operation,2322.15   ! N/m/Element, Marine Growth (Operation)
+*SET,w_AddedWeight_Operation,.   ! N/m/Element, Added weight (Operation)
+*SET,w_AddedWeight_Installation,.   ! N/m/Element, Added Weight (Installation)
+*SET,w_buoyancy_Installation,-24574.23   ! N/m/Element, buoyancy (Installation)
+*SET,w_pipe_installtion,18105.64   ! N/m/Element, pipe (installtion)
+*SET,w_balance_Operation,11308.19   ! N/m/Element, balance weight (operation)
+*SET,w_balance_installation,12014.54   ! N/m/Element, balance weight (installation)
+
+
+
+*SET,ID,.711   ! , internal diameter
+*SET,OD_ID,1.07   ! -, RATIO=OD/ID
+*SET,SMYS,415000000   ! N/m2, SMYS
+
+*SET,SL_allow,373500000   ! N/m2, SL_allow (factor x SMYS)
+*SET,P_int,10000000   ! N/m2, internal pressure (P_int)
+*SET,Hoop,150000000   ! N/m2, hoop stress (=P_int x OD / 2 / WT)
+*SET,P_ext,502762.5   ! N/m2, External pressure
+*SET,Node_start_ID,100   ! , Node_start_ID
+*SET,pipe_EL_Num,200   ! , pipe_EL_Num
+*SET,pipe_last_node,300   ! , pipe_last_node
+*SET,pipe_Z,0   ! m, pipe_Z
+*SET,pipe_y,0   ! m, pipe_y
+*SET,node_start_x,-10   ! m, node_start_x
+*SET,PI,3.14159   ! , PI
+*SET,Model_Length,200   ! m, Model length
+*SET,pipe_last_x,190   ! m, pipe_last_x
+*SET,temp_opr,85   ! C, Operation temperature
+*SET,temp_ref,21   ! C, Installation / environmental temperature
+*SET,thermal_expansion,0.0000125   ! 1/C, pipe thermal expansion coefficient
+TREF, temp_ref  ! Set environmental reference temperature for all elements
+
+*DO,II, Node_start_ID, pipe_last_node
+    N,II,(II-Node_start_ID)*El_Len+(-10),0,0
+*ENDDO
+
+ET,1,PIPE288
+!*  
+KEYOPT,1,1,0
+KEYOPT,1,3,0
+KEYOPT,1,4,1
+KEYOPT,1,6,0
+KEYOPT,1,7,0
+KEYOPT,1,8,0
+KEYOPT,1,9,0
+KEYOPT,1,11,0   
+KEYOPT,1,12,0   
+KEYOPT,1,15,0
+
+ET,2,SOLID185   
+!*  
+KEYOPT,2,2,0
+KEYOPT,2,3,0
+KEYOPT,2,6,0
+KEYOPT,2,8,0
+
+!ET,1,PIPE288
+SECTYPE,1,PIPE, ,1  
+SECDATA,OD,WT,0,0,1,0,0,CCW,
+SECOFFSET,0,0,  
+SECCONTROL,0,  
+
+MPTEMP,,,,,,,,  
+MPTEMP,1,0  
+MPDATA,EX,1,,E_s
+MPDATA,PRXY,1,,Nu_pipe
+MPDATA,ALPX,1,,thermal_expansion
+
+
+
+TYPE,   1   
+MAT,       1
+REAL,   
+ESYS,       0   
+SECNUM,   1 
+TSHAP,LINE
+
+*DO,II, Node_start_ID, pipe_last_node-1
+    E,II,II+1
+*ENDDO
+
+
+
+*DO,II, Node_start_ID, pipe_last_node
+    D,II,UZ,0
+*ENDDO
+
+
+
+
+
+
+
+
+
+
+*SET,Support_x_1,115   ! m, node X, No. 1 (>0)
+*SET,Support_1,225   ! , Support Node No. 1
+D, Support_1, UY, 0
+
+
+*SET,Support_x_2,85   ! m, node X, No. 2 (>0)
+*SET,Support_2,195   ! , Support Node No. 2
+D, Support_2, UY, 0
+
+
+*SET,Support_x_3,70   ! m, node X, No. 3 (>0)
+*SET,Support_3,180   ! , Support Node No. 3
+D, Support_3, UY, -0.05
+
+
+*SET,Support_x_4,130   ! m, node X, No. 4 (>0)
+*SET,Support_4,240   ! , Support Node No. 4
+D, Support_4, UY, -0.05
+
+
+
+
+
+
+
+
+
+
+*SET,Support_x_7,160   ! m, node X, No. 7 (>0)
+*SET,Support_7,270   ! , Support Node No. 7
+D, Support_7, UY, -0.25
+
+*SET,Support_x_8,25   ! m, node X, No. 8 (>0)
+*SET,Support_8,135   ! , Support Node No. 8
+D, Support_8, UY, -0.25
+
+
+
+D, 225, ,0, , , , ,ROTX,ROTY,, ,
+
+D, node_start_ID,UX,0   !left node is fixed for X
+
+*SET,laying_tension_load,300000   ! N, laying tension load
+
+
+
+*SET,soil_width,10   ! m, soil_width
+*SET,soil_length,200   ! m, soil_length
+*SET,soil_start_x,-10   ! , soil_start_x
+*SET,soil_end_x,190   ! m, soil_end_x
+*SET,soil_depth,10   ! m, soil_depth
+*SET,soil_right_z,5   ! m, soil_right_z
+*SET,soil_left_z,-5   ! m, soil_left_z
+*SET,soil_element_size,5   ! m, soil_element_size
+*SET,crossing_height_max,1   ! m, crossing_height_max
+*SET,soil_top_y,-1   ! m, soil_top_y
+*SET,soil_bottom_y,-11   ! m, soil_bottom_y
+
+
+BLOCK,soil_start_x,soil_end_x,soil_top_y,soil_bottom_y,soil_left_z,soil_right_z,  
+
+
+
+*SET,soil_E,15000000   ! N/m2, soil_E
+*SET,soil_poison_ratio,0.45   ! , soil_poison_ratio
+*SET,soil_pipe_friction,0.6   ! , soil_pipe_friction
+
+
+! Soil material
+
+*Set, soil_mat_ID, 2
+*Set, soil_Real_constant, 2
+*Set, Soil_element_type_ID, 0 ! Default
+
+MPTEMP,,,,,,,,  
+MPTEMP,1,0  
+MPDATA,EX,soil_mat_ID,,soil_E
+MPDATA,PRXY,soil_mat_ID,,soil_poison_ratio
+MPDATA,MU,soil_mat_ID,,soil_pipe_friction
+
+
+
+
+
+
+! Selecting all volume
+
+VATT,       soil_mat_ID, ,   soil_Real_constant,       Soil_element_type_ID
+
+! mesh volume
+
+CM,_Y,VOLU  
+VSEL, , , ,       1 
+CM,_Y1,VOLU 
+CHKMSH,'VOLU'   
+CMSEL,S,_Y  
+!*  
+MSHAPE,0,3d 
+MSHKEY,1
+ESIZE, soil_element_size
+VMESH,_Y1      ! Mesh volume that is selected in _Y1
+MSHKEY,0      ! Reset it
+!*  
+CMDELE,_Y   
+CMDELE,_Y1  
+!* 
+
+! soil nodes are fixed
+
+ALLSEL,ALL  
+VSEL,S, , ,       1 
+ALLSEL,BELOW,VOLU   
+D,ALL,ALL, , , , , , , , , ,   
+
+
+
+
+! select all elements
+ALLSEL,ALL  
+ALLSEL,BELOW,ELEM   
+/REPLOT 
+
+! Contact creating
+
+/COM, CONTACT PAIR CREATION - START 
+CM,_NODECM,NODE 
+CM,_ELEMCM,ELEM 
+CM,_KPCM,KP 
+CM,_LINECM,LINE 
+CM,_AREACM,AREA 
+CM,_VOLUCM,VOLU 
+/GSAV,cwz,gsav,,temp
+MP,MU,soil_mat_ID,soil_pipe_friction
+MAT,soil_mat_ID   
+R,3 
+REAL,3  
+ET,3,170
+ET,4,175
+KEYOPT,4,9,0
+KEYOPT,4,10,0   
+R,3,
+RMORE,  
+RMORE,,0
+RMORE,0 
+! Generate the target surface   
+ASEL,S,,,4  
+CM,_TARGET,AREA 
+TYPE,3  
+NSLA,S,1
+ESLN,S,0
+ESLL,U  
+ESEL,U,ENAME,,188,189  
+NSLE,A,CT2  
+ESURF   
+CMSEL,S,_ELEMCM 
+! Generate the contact surface  
+
+! pipe nodes selection
+
+NSEL,NONE   
+*DO,II,Node_start_ID,pipe_last_node
+     NSEL,A,,,ii 
+*ENDDO
+
+CM,_CONTACT,NODE
+TYPE,4  
+ESLN,S,0
+ESURF   
+ALLSEL  
+ESEL,ALL
+ESEL,S,TYPE,,3  
+ESEL,A,TYPE,,4  
+ESEL,R,REAL,,3  
+CMSEL,A,_NODECM 
+CMDEL,_NODECM   
+CMSEL,A,_ELEMCM 
+CMDEL,_ELEMCM   
+CMSEL,S,_KPCM   
+CMDEL,_KPCM 
+CMSEL,S,_LINECM 
+CMDEL,_LINECM   
+CMSEL,S,_AREACM 
+CMDEL,_AREACM   
+CMSEL,S,_VOLUCM 
+CMDEL,_VOLUCM   
+/GRES,cwz,gsav  
+CMDEL,_TARGET   
+CMDEL,_CONTACT  
+/COM, CONTACT PAIR CREATION - END   
+
+SAVE
+ALLSEL,ALL  
+ALLSEL,BELOW,ELEM   
+/REPLOT 
+
+
+FINISH  
+/SOL
+ANTYPE,0
+NLGEOM,1
+nropt, FULL
+lnsrch, on
+Autots,ON
+NSUBST,100,1000,10   
+
+OUTRES,BASI,LAST
+
+! Load step 1 : Weight only
+
+TIME,1  
+! Right tension load for laying
+F, pipe_last_node,FX, laying_tension_load
+! Vertical load (installation)
+*DO,II, Node_start_ID, pipe_last_node
+    F,II,FY,w_balance_installation*(-1)
+*ENDDO
+LSWRITE,1
+
+! Load step 2 :  weight + pressure
+time,2  
+ESEL,S,TYPE,,1  
+ALLSEL,BELOW,ELEM   
+SFE,ALL,1,PRES, ,P_int, , , 
+SFE,ALL,2,PRES, ,P_ext, , , 
+
+! Vertical load (operation)
+*DO,II, Node_start_ID, pipe_last_node
+    F,II,FY,w_balance_Operation*(-1)
+*ENDDO
+
+ALLSEL,ALL  
+ALLSEL,BELOW,ELEM   
+LSWRITE,2,  
+
+! Load step 3 :  weight + pressure + temperature
+time,3
+ESEL,S,TYPE,,1  
+ALLSEL,BELOW,ELEM   
+BFE,ALL,TEMP,1,temp_opr, , , 
+ALLSEL,ALL  
+ALLSEL,BELOW,ELEM   
+LSWRITE,3,  
+
+SAVE
+
+! Solve all load steps
+
+LSSolve, 1 , 3
+SAVE
+FINISH  
